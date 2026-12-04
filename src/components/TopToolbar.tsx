@@ -8,6 +8,7 @@ import {
   FolderOpen,
   Image as ImageIcon,
   LayoutDashboard,
+  Lightbulb,
   Moon,
   Plus,
   Sun,
@@ -16,8 +17,8 @@ import {
 import { useEffect, useRef, useState } from 'react';
 
 interface TopToolbarProps {
-  activeTab: 'report' | 'data';
-  onTabChange: (tab: 'report' | 'data') => void;
+  activeTab: 'report' | 'data' | 'insights';
+  onTabChange: (tab: 'report' | 'data' | 'insights') => void;
   hasData: boolean;
   isDark: boolean;
   isExporting: boolean;
@@ -105,6 +106,20 @@ export function TopToolbar({
           >
             <Database className="h-3.5 w-3.5" />
             Data
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'insights'}
+            onClick={() => onTabChange('insights')}
+            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
+              activeTab === 'insights'
+                ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-700 dark:text-slate-100'
+                : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+            }`}
+          >
+            <Lightbulb className="h-3.5 w-3.5" />
+            Insights
           </button>
         </div>
       </div>

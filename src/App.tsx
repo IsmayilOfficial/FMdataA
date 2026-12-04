@@ -4,6 +4,7 @@ import { AddVisualModal } from './components/AddVisualModal';
 import { DataTab } from './components/DataTab';
 import { FieldsPanel } from './components/FieldsPanel';
 import { FilterBar } from './components/FilterBar';
+import { InsightsTab } from './components/InsightsTab';
 import { PageTabs } from './components/PageTabs';
 import { SettingsPanel } from './components/SettingsPanel';
 import { TopToolbar } from './components/TopToolbar';
@@ -83,7 +84,7 @@ function loadInitialTheme(): boolean {
 export default function App() {
   const [report, setReport] = useState<ReportDocument>(loadInitialReport);
   const [isDark, setIsDark] = useState<boolean>(loadInitialTheme);
-  const [activeTab, setActiveTab] = useState<'report' | 'data'>('report');
+  const [activeTab, setActiveTab] = useState<'report' | 'data' | 'insights'>('report');
   const [selectedVisualId, setSelectedVisualId] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isExporting, setIsExporting] = useState(false);
@@ -149,10 +150,12 @@ export default function App() {
     [activePage.visuals, selectedVisualId]
   );
 
-  const filteredRowCount = useMemo(
-    () => filterRows(report.rows, report.columns, report.filters).length,
+  const filteredRowsList = useMemo(
+    () => filterRows(report.rows, report.columns, report.filters),
     [report.rows, report.columns, report.filters]
   );
+
+  const filteredRowCount = filteredRowsList.length;
 
   const hasData = report.columns.length > 0 && report.rows.length > 0;
 
@@ -690,6 +693,17 @@ export default function App() {
             onChangeColumnType={handleChangeColumnType}
             onRemoveColumn={handleRemoveColumn}
             onReplaceValues={handleReplaceValues}
+            onUploadClick={() => dataFileInputRef.current?.click()}
+            onLoadSample={handleLoadSample}
+          />
+        ) : activeTab === 'insights' ? (
+          <InsightsTab
+            datasetName={report.datasetName}
+            columns={report.columns}
+            rows={filteredRowsList}
+            totalRowsCount={report.rows.length}
+            isFiltered={report.filters.length > 0}
+            onAddVisualFromInsight={handleAddVisual}
             onUploadClick={() => dataFileInputRef.current?.click()}
             onLoadSample={handleLoadSample}
           />
