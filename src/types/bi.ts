@@ -27,6 +27,7 @@ export interface VisualConfig {
   dateGranularity: DateGranularity;
   colorPalette: string;
   donut?: boolean;
+  trendLine?: boolean;
   sortMode?: SortMode;
   colSpan: number; // 3, 4, 6, 8, 9, 12 out of 12
   height: number; // px (220 - 560)

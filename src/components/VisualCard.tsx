@@ -407,16 +407,27 @@ export function VisualCard({
     }
 
     if (visual.type === 'line') {
+      const lineData = visual.trendLine
+        ? chartData.map((d, idx, arr) => {
+            const prev = arr[idx - 1]?.value ?? d.value;
+            const next = arr[idx + 1]?.value ?? d.value;
+            const prev2 = arr[idx - 2]?.value ?? prev;
+            const next2 = arr[idx + 2]?.value ?? next;
+            const smoothed = (prev2 + 2 * prev + 3 * d.value + 2 * next + next2) / 9;
+            return { ...d, trendValue: smoothed };
+          })
+        : chartData;
+
       return (
         <ResponsiveContainer width="100%" height="100%">
-          <LineChart data={chartData} margin={{ top: 10, right: 16, left: 4, bottom: 16 }}>
+          <LineChart data={lineData} margin={{ top: 10, right: 16, left: 4, bottom: 16 }}>
             <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={gridStroke} />
             <XAxis
               dataKey="label"
               tick={{ fill: axisTickColor, fontSize: 11 }}
               tickLine={false}
               axisLine={{ stroke: gridStroke }}
-              interval={chartData.length > 10 ? 'preserveStartEnd' : 0}
+              interval={lineData.length > 10 ? 'preserveStartEnd' : 0}
             />
             <YAxis
               tick={{ fill: axisTickColor, fontSize: 11 }}
@@ -475,6 +486,18 @@ export function VisualCard({
                 },
               }}
             />
+            {visual.trendLine && (
+              <Line
+                type="monotone"
+                dataKey="trendValue"
+                stroke={isDark ? '#f59e0b' : '#d97706'}
+                strokeWidth={2}
+                strokeDasharray="5 4"
+                dot={false}
+                activeDot={false}
+                legendType="none"
+              />
+            )}
           </LineChart>
         </ResponsiveContainer>
       );

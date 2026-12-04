@@ -316,6 +316,24 @@ export function SettingsPanel({
           </label>
         )}
 
+        {/* Line Chart Options */}
+        {selectedVisual.type === 'line' && (
+          <div className="settings-panel-line-chart-options">
+            <label className="flex cursor-pointer items-center justify-between rounded-md border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 dark:border-slate-700 dark:text-slate-300">
+              <span>Smoothed trend line</span>
+              <input
+                type="checkbox"
+                checked={Boolean(selectedVisual.trendLine)}
+                onChange={(e) =>
+                  onUpdateVisual(selectedVisual.id, { trendLine: e.target.checked })
+                }
+                aria-label="Smoothed trend line"
+                className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+              />
+            </label>
+          </div>
+        )}
+
         {/* Color Palette */}
         <div>
           <span className="mb-1.5 block text-xs font-medium text-slate-700 dark:text-slate-300">
