@@ -5,10 +5,12 @@ import {
   BarChart,
   CartesianGrid,
   Cell,
+  Legend,
   Line,
   LineChart,
   Pie,
   PieChart,
+  ReferenceLine,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -20,7 +22,9 @@ import {
   ColumnSchema,
   DataRow,
   DateGranularity,
+  TrendLineType,
   VisualConfig,
+  YAxisNumberFormat,
 } from '../types/bi';
 import {
   aggregateData,
@@ -28,6 +32,7 @@ import {
   filterRows,
   formatMetricValue,
 } from '../utils/aggregator';
+import { clampColStart } from '../utils/gridSnapping';
 import { getPalette } from '../utils/palettes';
 
 interface VisualCardProps {
@@ -35,6 +40,7 @@ interface VisualCardProps {
   columns: ColumnSchema[];
   rows: DataRow[];
   filters: ActiveFilter[];
+  slicerVisualIds?: string[];
   isSelected: boolean;
   isDark: boolean;
   gridContainerWidth: number;
@@ -48,9 +54,11 @@ interface VisualCardProps {
     key: string
   ) => void;
   onClearVisualFilter: (sourceVisualId: string) => void;
-  onDragStartCard: (visualId: string) => void;
-  onDropOnCard: (targetVisualId: string) => void;
+  onDragStartCard: (visualId: string, grabOffsetX: number) => void;
+  onDropOnCard: (targetVisualId: string, clientX: number) => void;
   isDragTarget: boolean;
+  isBeingDragged?: boolean;
+  entranceDelayMs?: number;
   onDragEnterCard: (visualId: string) => void;
 }
 
@@ -71,11 +79,28 @@ const COL_SPAN_CLASSES: Record<number, string> = {
   12: 'md:col-span-12 lg:col-span-12',
 };
 
+const MD_COL_SPAN_CLASSES: Record<number, string> = {
+  3: 'md:col-span-6',
+  4: 'md:col-span-6',
+  6: 'md:col-span-6',
+  8: 'md:col-span-12',
+  9: 'md:col-span-12',
+  12: 'md:col-span-12',
+};
+
 const SNAP_COLS = [3, 4, 6, 8, 9, 12];
+
+interface CrossHighlightedDatum extends AggregatedDatum {
+  baselineValue: number;
+  baselineCount: number;
+  remainderValue: number;
+  filteredCount: number;
+  isHighlighted: boolean;
+}
 
 interface CustomTooltipProps {
   active?: boolean;
-  payload?: Array<{ payload: AggregatedDatum }>;
+  payload?: Array<{ payload: CrossHighlightedDatum }>;
   aggregation: VisualConfig['aggregation'];
   valueLabel: string;
 }
@@ -83,20 +108,213 @@ interface CustomTooltipProps {
 function ChartTooltip({ active, payload, aggregation, valueLabel }: CustomTooltipProps) {
   if (!active || !payload || payload.length === 0) return null;
   const item = payload[0].payload;
+  const hasBaselineDiff =
+    Number.isFinite(item.baselineValue) &&
+    (Math.abs(item.baselineValue - item.value) > 1e-6 ||
+      item.baselineCount !== item.filteredCount);
+
   return (
     <div className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs shadow-sm dark:border-slate-700 dark:bg-slate-900">
       <p className="font-medium text-slate-900 dark:text-slate-100">{item.label}</p>
       <p className="mt-1 font-mono text-slate-700 tabular-nums dark:text-slate-300">
-        {valueLabel}:{' '}
+        {hasBaselineDiff ? 'Highlighted' : valueLabel}:{' '}
         <span className="font-semibold text-slate-900 dark:text-white">
           {formatMetricValue(item.value, aggregation, false)}
         </span>
       </p>
+      {hasBaselineDiff && (
+        <p className="mt-0.5 font-mono text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
+          Total: {formatMetricValue(item.baselineValue, aggregation, false)}
+        </p>
+      )}
       <p className="mt-0.5 text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
-        {item.count.toLocaleString()} {item.count === 1 ? 'row' : 'rows'}
+        {hasBaselineDiff
+          ? `${item.filteredCount.toLocaleString()} of ${item.baselineCount.toLocaleString()} rows`
+          : `${item.count.toLocaleString()} ${item.count === 1 ? 'row' : 'rows'}`}
       </p>
     </div>
   );
+}
+
+function formatLineYAxisTick(
+  value: number,
+  format: YAxisNumberFormat,
+  aggregation: VisualConfig['aggregation']
+): string {
+  if (!Number.isFinite(value)) return '0';
+  switch (format) {
+    case 'currency':
+      return new Intl.NumberFormat(undefined, {
+        style: 'currency',
+        currency: 'USD',
+        maximumFractionDigits: Math.abs(value) >= 100 ? 0 : 2,
+      }).format(value);
+    case 'percentage':
+      return new Intl.NumberFormat(undefined, {
+        style: 'percent',
+        maximumFractionDigits: 1,
+      }).format(value);
+    case 'compact':
+      return new Intl.NumberFormat(undefined, {
+        notation: 'compact',
+        maximumFractionDigits: 1,
+      }).format(value);
+    case 'none':
+    default:
+      return formatMetricValue(value, aggregation, false);
+  }
+}
+
+function solveLinearSystem3x3(matrix: number[][], rhs: number[]): [number, number, number] | null {
+  const a = matrix.map((row, idx) => [...row, rhs[idx]]);
+  for (let col = 0; col < 3; col++) {
+    let pivotRow = col;
+    for (let r = col + 1; r < 3; r++) {
+      if (Math.abs(a[r][col]) > Math.abs(a[pivotRow][col])) {
+        pivotRow = r;
+      }
+    }
+    if (Math.abs(a[pivotRow][col]) < 1e-12) return null;
+    if (pivotRow !== col) {
+      [a[col], a[pivotRow]] = [a[pivotRow], a[col]];
+    }
+    const pivot = a[col][col];
+    for (let c = col; c < 4; c++) {
+      a[col][c] /= pivot;
+    }
+    for (let r = 0; r < 3; r++) {
+      if (r === col) continue;
+      const factor = a[r][col];
+      for (let c = col; c < 4; c++) {
+        a[r][c] -= factor * a[col][c];
+      }
+    }
+  }
+  const c0 = a[0][3];
+  const c1 = a[1][3];
+  const c2 = a[2][3];
+  if (!Number.isFinite(c0) || !Number.isFinite(c1) || !Number.isFinite(c2)) return null;
+  return [c0, c1, c2];
+}
+
+function computeTrendRegression(
+  chartData: AggregatedDatum[],
+  trendType: TrendLineType,
+  aggregation: VisualConfig['aggregation']
+): {
+  values: number[];
+  meanValue: number;
+  formulaLabel: string;
+  seriesName: string;
+} {
+  const n = chartData.length;
+  if (n === 0) {
+    return { values: [], meanValue: 0, formulaLabel: '', seriesName: 'Linear trend' };
+  }
+
+  const meanX = (n - 1) / 2;
+  const meanValue = chartData.reduce((acc, d) => acc + d.value, 0) / n;
+
+  const computeLinear = () => {
+    let num = 0;
+    let den = 0;
+    for (let i = 0; i < n; i++) {
+      const dx = i - meanX;
+      num += dx * (chartData[i].value - meanValue);
+      den += dx * dx;
+    }
+    const slope = den > 0 ? num / den : 0;
+    const intercept = meanValue - slope * meanX;
+    const slopeStr = `${slope < 0 ? '-' : ''}${formatMetricValue(Math.abs(slope), aggregation, true)}`;
+    const interceptOp = intercept < 0 ? '-' : '+';
+    const interceptStr = formatMetricValue(Math.abs(intercept), aggregation, true);
+    return {
+      values: chartData.map((_, idx) => intercept + slope * idx),
+      meanValue,
+      formulaLabel: `y = ${slopeStr}x ${interceptOp} ${interceptStr}`,
+      seriesName: 'Linear trend',
+    };
+  };
+
+  if (trendType === 'exponential') {
+    const positivePoints = chartData
+      .map((d, idx) => ({ x: idx, y: d.value }))
+      .filter((p) => p.y > 0);
+    if (positivePoints.length >= 2) {
+      const m = positivePoints.length;
+      const avgX = positivePoints.reduce((acc, p) => acc + p.x, 0) / m;
+      const avgLnY = positivePoints.reduce((acc, p) => acc + Math.log(p.y), 0) / m;
+      let num = 0;
+      let den = 0;
+      for (const p of positivePoints) {
+        const dx = p.x - avgX;
+        num += dx * (Math.log(p.y) - avgLnY);
+        den += dx * dx;
+      }
+      const b = den > 0 ? num / den : 0;
+      const lnA = avgLnY - b * avgX;
+      const a = Math.exp(lnA);
+      const predicted = chartData.map((_, idx) => a * Math.exp(b * idx));
+      if (Number.isFinite(a) && Number.isFinite(b) && predicted.every(Number.isFinite)) {
+        const aStr = formatMetricValue(a, aggregation, true);
+        const bStr = b.toFixed(3);
+        return {
+          values: predicted,
+          meanValue,
+          formulaLabel: `y = ${aStr}e^(${bStr}x)`,
+          seriesName: 'Exponential trend',
+        };
+      }
+    }
+    return computeLinear();
+  }
+
+  if (trendType === 'polynomial' && n >= 3) {
+    let s0 = n;
+    let s1 = 0;
+    let s2 = 0;
+    let s3 = 0;
+    let s4 = 0;
+    let t0 = 0;
+    let t1 = 0;
+    let t2 = 0;
+    for (let i = 0; i < n; i++) {
+      const x = i;
+      const x2 = x * x;
+      const y = chartData[i].value;
+      s1 += x;
+      s2 += x2;
+      s3 += x2 * x;
+      s4 += x2 * x2;
+      t0 += y;
+      t1 += x * y;
+      t2 += x2 * y;
+    }
+    const solved = solveLinearSystem3x3(
+      [
+        [s0, s1, s2],
+        [s1, s2, s3],
+        [s2, s3, s4],
+      ],
+      [t0, t1, t2]
+    );
+    if (solved) {
+      const [c, b, a] = solved;
+      const aStr = `${a < 0 ? '-' : ''}${formatMetricValue(Math.abs(a), aggregation, true)}`;
+      const bOp = b < 0 ? '-' : '+';
+      const bStr = formatMetricValue(Math.abs(b), aggregation, true);
+      const cOp = c < 0 ? '-' : '+';
+      const cStr = formatMetricValue(Math.abs(c), aggregation, true);
+      return {
+        values: chartData.map((_, idx) => a * idx * idx + b * idx + c),
+        meanValue,
+        formulaLabel: `y = ${aStr}x² ${bOp} ${bStr}x ${cOp} ${cStr}`,
+        seriesName: 'Polynomial trend',
+      };
+    }
+  }
+
+  return computeLinear();
 }
 
 export function VisualCard({
@@ -104,6 +322,7 @@ export function VisualCard({
   columns,
   rows,
   filters,
+  slicerVisualIds,
   isSelected,
   isDark,
   gridContainerWidth,
@@ -115,8 +334,12 @@ export function VisualCard({
   onDragStartCard,
   onDropOnCard,
   isDragTarget,
+  isBeingDragged = false,
+  entranceDelayMs = 0,
   onDragEnterCard,
 }: VisualCardProps) {
+  const cardRef = useRef<HTMLElement>(null);
+  const [hasEntered, setHasEntered] = useState(false);
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState(visual.title);
   const [slicerSearch, setSlicerSearch] = useState('');
@@ -130,7 +353,32 @@ export function VisualCard({
 
   const palette = getPalette(visual.colorPalette);
 
-  // Rows filtered by every OTHER visual (Power BI cross-filtering behavior)
+  const slicerIdSet = useMemo(() => new Set(slicerVisualIds ?? []), [slicerVisualIds]);
+
+  const externalFilters = useMemo(
+    () => filters.filter((f) => f.sourceVisualId !== visual.id && f.values.length > 0),
+    [filters, visual.id]
+  );
+
+  const externalSlicerFilters = useMemo(
+    () => externalFilters.filter((f) => slicerIdSet.has(f.sourceVisualId)),
+    [externalFilters, slicerIdSet]
+  );
+
+  const externalHighlightFilters = useMemo(
+    () => externalFilters.filter((f) => !slicerIdSet.has(f.sourceVisualId)),
+    [externalFilters, slicerIdSet]
+  );
+
+  const hasCrossHighlight = externalHighlightFilters.length > 0;
+
+  // Baseline rows respect slicer filters, while chart selections cross-highlight
+  const baselineRows = useMemo(
+    () => filterRows(rows, columns, externalSlicerFilters, visual.id),
+    [rows, columns, externalSlicerFilters, visual.id]
+  );
+
+  // Rows filtered by every OTHER visual (slicers + chart selections)
   const crossFilteredRows = useMemo(
     () => filterRows(rows, columns, filters, visual.id),
     [rows, columns, filters, visual.id]
@@ -152,33 +400,101 @@ export function VisualCard({
     columns[0]?.name ??
     '';
 
+  const hasSameFieldHighlight = useMemo(
+    () =>
+      externalHighlightFilters.some(
+        (f) => f.field === effectiveCategoryField && f.granularity === visual.dateGranularity
+      ),
+    [externalHighlightFilters, effectiveCategoryField, visual.dateGranularity]
+  );
+
+  const baselineKpiResult = useMemo(
+    () => computeKpiValue(baselineRows, effectiveValueField, visual.aggregation),
+    [baselineRows, effectiveValueField, visual.aggregation]
+  );
+
   const kpiResult = useMemo(
     () => computeKpiValue(crossFilteredRows, effectiveValueField, visual.aggregation),
     [crossFilteredRows, effectiveValueField, visual.aggregation]
   );
 
-  const chartData = useMemo(() => {
+  const chartData = useMemo<CrossHighlightedDatum[]>(() => {
     if (visual.type === 'kpi') return [];
-    const raw = aggregateData(
+    const sortMode =
+      visual.sortMode ?? (categoryCol?.type === 'date' ? 'label-asc' : 'value-desc');
+    const baselineAgg = aggregateData(
+      baselineRows,
+      columns,
+      effectiveCategoryField,
+      effectiveValueField,
+      visual.aggregation,
+      visual.dateGranularity,
+      sortMode
+    );
+
+    if (!hasCrossHighlight) {
+      return baselineAgg.map((item) => ({
+        ...item,
+        baselineValue: item.value,
+        baselineCount: item.count,
+        remainderValue: 0,
+        filteredCount: item.count,
+        isHighlighted: !hasOwnSelection || selectedKeys.has(item.key),
+      }));
+    }
+
+    const filteredAgg = aggregateData(
       crossFilteredRows,
       columns,
       effectiveCategoryField,
       effectiveValueField,
       visual.aggregation,
       visual.dateGranularity,
-      visual.sortMode ?? (categoryCol?.type === 'date' ? 'label-asc' : 'value-desc')
+      sortMode
     );
-    return raw;
+    const filteredMap = new Map(filteredAgg.map((d) => [d.key, d]));
+    const supportsStackedRemainder =
+      visual.aggregation === 'sum' || visual.aggregation === 'count';
+
+    return baselineAgg.map((base) => {
+      const match = filteredMap.get(base.key);
+      const filteredVal = match ? match.value : 0;
+      const filteredCount = match ? match.count : 0;
+      const matchesOwn = !hasOwnSelection || selectedKeys.has(base.key);
+      const isHighlighted = filteredCount > 0 && matchesOwn;
+      const remainderValue =
+        supportsStackedRemainder &&
+        base.value >= 0 &&
+        filteredVal >= 0 &&
+        filteredVal <= base.value
+          ? base.value - filteredVal
+          : 0;
+
+      return {
+        ...base,
+        value: filteredVal,
+        count: filteredCount,
+        baselineValue: base.value,
+        baselineCount: base.count,
+        remainderValue,
+        filteredCount,
+        isHighlighted,
+      };
+    });
   }, [
     visual.type,
+    visual.sortMode,
+    visual.aggregation,
+    visual.dateGranularity,
+    categoryCol?.type,
+    baselineRows,
     crossFilteredRows,
     columns,
     effectiveCategoryField,
     effectiveValueField,
-    visual.aggregation,
-    visual.dateGranularity,
-    visual.sortMode,
-    categoryCol?.type,
+    hasCrossHighlight,
+    hasOwnSelection,
+    selectedKeys,
   ]);
 
   const totalTableSum = useMemo(
@@ -237,7 +553,11 @@ export function VisualCard({
         Math.min(560, Math.round((resizeStartRef.current.startHeight + dy) / 20) * 20)
       );
 
-      onUpdate(visual.id, { colSpan: nearestSnap, height: nextHeight });
+      onUpdate(visual.id, {
+        colSpan: nearestSnap,
+        colStart: clampColStart(visual.colStart, nearestSnap),
+        height: nextHeight,
+      });
     };
 
     const handleUp = () => {
@@ -251,7 +571,10 @@ export function VisualCard({
     window.addEventListener('pointerup', handleUp);
   };
 
-  const colSpanClass = COL_SPAN_CLASSES[visual.colSpan] ?? 'md:col-span-6 lg:col-span-6';
+  const snappedColStart = clampColStart(visual.colStart, visual.colSpan);
+  const colSpanClass = snappedColStart
+    ? `${MD_COL_SPAN_CLASSES[visual.colSpan] ?? 'md:col-span-6'} lg:[grid-column:var(--col-placement)]`
+    : (COL_SPAN_CLASSES[visual.colSpan] ?? 'md:col-span-6 lg:col-span-6');
   const gridStroke = isDark ? '#1e293b' : '#f1f5f9';
   const axisTickColor = isDark ? '#94a3b8' : '#64748b';
   const valueLabel =
@@ -260,7 +583,7 @@ export function VisualCard({
       : `${AGGREGATION_LABELS[visual.aggregation]} of ${effectiveValueField}`;
 
   const renderChartBody = () => {
-    if (crossFilteredRows.length === 0) {
+    if (baselineRows.length === 0 || (crossFilteredRows.length === 0 && !hasCrossHighlight)) {
       return (
         <div className="flex h-full items-center justify-center px-4 text-center text-xs text-slate-500 dark:text-slate-400">
           No rows match the active filters.
@@ -285,7 +608,11 @@ export function VisualCard({
           </div>
           <p className="text-xs text-slate-500 tabular-nums dark:text-slate-400">
             Based on {kpiResult.count.toLocaleString()}{' '}
-            {kpiResult.count === 1 ? 'record' : 'records'}
+            {hasCrossHighlight && baselineKpiResult.count !== kpiResult.count
+              ? `of ${baselineKpiResult.count.toLocaleString()} records`
+              : kpiResult.count === 1
+                ? 'record'
+                : 'records'}
           </p>
         </div>
       );
@@ -300,6 +627,8 @@ export function VisualCard({
     }
 
     if (visual.type === 'column') {
+      const showStackedRemainder =
+        hasCrossHighlight && chartData.some((d) => d.remainderValue > 0);
       return (
         <ResponsiveContainer width="100%" height="100%">
           <BarChart data={chartData} margin={{ top: 10, right: 12, left: 4, bottom: 20 }}>
@@ -327,7 +656,8 @@ export function VisualCard({
             />
             <Bar
               dataKey="value"
-              radius={[4, 4, 0, 0]}
+              stackId={showStackedRemainder ? 'cross' : undefined}
+              radius={showStackedRemainder ? [0, 0, 0, 0] : [4, 4, 0, 0]}
               maxBarSize={48}
               className="cursor-pointer"
               onClick={(_entry, index) => {
@@ -335,27 +665,48 @@ export function VisualCard({
                 if (item?.key) handleItemClick(item.key);
               }}
             >
-              {chartData.map((entry) => {
-                const active = !hasOwnSelection || selectedKeys.has(entry.key);
-                return (
-                  <Cell
-                    key={entry.key}
-                    fill={palette.primary}
-                    fillOpacity={active ? 1 : 0.25}
-                  />
-                );
-              })}
+              {chartData.map((entry) => (
+                <Cell
+                  key={entry.key}
+                  fill={palette.primary}
+                  fillOpacity={entry.isHighlighted ? 1 : 0.22}
+                />
+              ))}
             </Bar>
+            {showStackedRemainder && (
+              <Bar
+                dataKey="remainderValue"
+                stackId="cross"
+                radius={[4, 4, 0, 0]}
+                maxBarSize={48}
+                className="cursor-pointer"
+                onClick={(_entry, index) => {
+                  const item = chartData[index];
+                  if (item?.key) handleItemClick(item.key);
+                }}
+              >
+                {chartData.map((entry) => (
+                  <Cell
+                    key={`rem_${entry.key}`}
+                    fill={palette.primary}
+                    fillOpacity={0.22}
+                  />
+                ))}
+              </Bar>
+            )}
           </BarChart>
         </ResponsiveContainer>
       );
     }
 
     if (visual.type === 'bar') {
+      const slicedBarData = chartData.slice(0, 15);
+      const showStackedRemainder =
+        hasCrossHighlight && slicedBarData.some((d) => d.remainderValue > 0);
       return (
         <ResponsiveContainer width="100%" height="100%">
           <BarChart
-            data={chartData.slice(0, 15)}
+            data={slicedBarData}
             layout="vertical"
             margin={{ top: 6, right: 16, left: 6, bottom: 6 }}
           >
@@ -382,47 +733,91 @@ export function VisualCard({
             />
             <Bar
               dataKey="value"
-              radius={[0, 4, 4, 0]}
+              stackId={showStackedRemainder ? 'cross' : undefined}
+              radius={showStackedRemainder ? [0, 0, 0, 0] : [0, 4, 4, 0]}
               maxBarSize={26}
               className="cursor-pointer"
               onClick={(_entry, index) => {
-                const item = chartData.slice(0, 15)[index];
+                const item = slicedBarData[index];
                 if (item?.key) handleItemClick(item.key);
               }}
             >
-              {chartData.slice(0, 15).map((entry) => {
-                const active = !hasOwnSelection || selectedKeys.has(entry.key);
-                return (
-                  <Cell
-                    key={entry.key}
-                    fill={palette.primary}
-                    fillOpacity={active ? 1 : 0.25}
-                  />
-                );
-              })}
+              {slicedBarData.map((entry) => (
+                <Cell
+                  key={entry.key}
+                  fill={palette.primary}
+                  fillOpacity={entry.isHighlighted ? 1 : 0.22}
+                />
+              ))}
             </Bar>
+            {showStackedRemainder && (
+              <Bar
+                dataKey="remainderValue"
+                stackId="cross"
+                radius={[0, 4, 4, 0]}
+                maxBarSize={26}
+                className="cursor-pointer"
+                onClick={(_entry, index) => {
+                  const item = slicedBarData[index];
+                  if (item?.key) handleItemClick(item.key);
+                }}
+              >
+                {slicedBarData.map((entry) => (
+                  <Cell
+                    key={`rem_${entry.key}`}
+                    fill={palette.primary}
+                    fillOpacity={0.22}
+                  />
+                ))}
+              </Bar>
+            )}
           </BarChart>
         </ResponsiveContainer>
       );
     }
 
     if (visual.type === 'line') {
-      const lineData = visual.trendLine
-        ? chartData.map((d, idx, arr) => {
-            const prev = arr[idx - 1]?.value ?? d.value;
-            const next = arr[idx + 1]?.value ?? d.value;
-            const prev2 = arr[idx - 2]?.value ?? prev;
-            const next2 = arr[idx + 2]?.value ?? next;
-            const smoothed = (prev2 + 2 * prev + 3 * d.value + 2 * next + next2) / 9;
-            return { ...d, trendValue: smoothed };
-          })
-        : chartData;
+      const showTrendLine = Boolean(visual.showTrendLine);
+      const trendLineType: TrendLineType = visual.trendLineType ?? 'linear';
+      const showTrendLineLabel = visual.showTrendLineLabel ?? true;
+      const showXAxis = visual.showXAxis ?? true;
+      const showYAxis = visual.showYAxis ?? true;
+      const yAxisFormat = visual.yAxisFormat ?? 'none';
+      const showLegend = Boolean(visual.showLegend);
+      const showGridLines = visual.showGridLines ?? true;
+      const showDots = visual.showDots ?? true;
+      const showTooltip = visual.showTooltip ?? true;
+      let meanValue = 0;
+      let autoFormulaLabel = '';
+      let trendSeriesName = 'Linear trend';
+      let lineData: Array<
+        CrossHighlightedDatum & { highlightValue: number | null; trendValue?: number }
+      > = chartData.map((d) => ({
+        ...d,
+        highlightValue: !hasCrossHighlight || d.filteredCount > 0 ? d.value : null,
+      }));
+
+      if (showTrendLine && chartData.length > 0) {
+        const regression = computeTrendRegression(chartData, trendLineType, visual.aggregation);
+        meanValue = regression.meanValue;
+        autoFormulaLabel = regression.formulaLabel;
+        trendSeriesName = regression.seriesName;
+        lineData = lineData.map((d, idx) => ({
+          ...d,
+          trendValue: regression.values[idx],
+        }));
+      }
+
+      const resolvedTrendLabel = visual.trendLineLabel?.trim() || autoFormulaLabel;
 
       return (
         <ResponsiveContainer width="100%" height="100%">
           <LineChart data={lineData} margin={{ top: 10, right: 16, left: 4, bottom: 16 }}>
-            <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={gridStroke} />
+            {showGridLines && (
+              <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={gridStroke} />
+            )}
             <XAxis
+              hide={!showXAxis}
               dataKey="label"
               tick={{ fill: axisTickColor, fontSize: 11 }}
               tickLine={false}
@@ -430,53 +825,117 @@ export function VisualCard({
               interval={lineData.length > 10 ? 'preserveStartEnd' : 0}
             />
             <YAxis
+              hide={!showYAxis}
               tick={{ fill: axisTickColor, fontSize: 11 }}
               tickLine={false}
               axisLine={false}
-              width={56}
-              tickFormatter={(v: number) => formatMetricValue(v, visual.aggregation, true)}
+              width={64}
+              tickFormatter={(v: number) =>
+                formatLineYAxisTick(v, yAxisFormat, visual.aggregation)
+              }
             />
-            <Tooltip
-              content={<ChartTooltip aggregation={visual.aggregation} valueLabel={valueLabel} />}
-            />
+            {showTooltip && (
+              <Tooltip
+                content={<ChartTooltip aggregation={visual.aggregation} valueLabel={valueLabel} />}
+              />
+            )}
+            {showLegend && (
+              <Legend
+                verticalAlign="bottom"
+                height={24}
+                wrapperStyle={{ fontSize: '11px', color: axisTickColor }}
+              />
+            )}
+            {showTrendLine && chartData.length > 0 && (
+              <ReferenceLine
+                y={meanValue}
+                stroke={axisTickColor}
+                strokeDasharray="3 3"
+                strokeOpacity={0.65}
+                label={
+                  showTrendLineLabel
+                    ? {
+                        value: resolvedTrendLabel,
+                        position: 'insideTopRight',
+                        fill: axisTickColor,
+                        fontSize: 10,
+                      }
+                    : undefined
+                }
+              />
+            )}
+            {hasCrossHighlight && (
+              <Line
+                type={showTrendLine ? 'monotone' : 'linear'}
+                dataKey="baselineValue"
+                stroke={palette.primary}
+                strokeOpacity={0.22}
+                strokeWidth={1.75}
+                dot={
+                  showDots
+                    ? {
+                        r: 3,
+                        fill: palette.primary,
+                        fillOpacity: 0.22,
+                        strokeWidth: 0,
+                      }
+                    : false
+                }
+                activeDot={false}
+                legendType="none"
+                isAnimationActive={false}
+              />
+            )}
             <Line
-              type="monotone"
-              dataKey="value"
+              type={showTrendLine ? 'monotone' : 'linear'}
+              name={valueLabel}
+              dataKey="highlightValue"
+              connectNulls={false}
               stroke={palette.primary}
               strokeWidth={2.25}
-              dot={(dotProps) => {
-                const { cx, cy, payload } = dotProps as {
-                  cx?: number;
-                  cy?: number;
-                  payload?: AggregatedDatum;
-                };
-                if (cx === undefined || cy === undefined || !payload) return <g key="empty" />;
-                const isItemSelected = selectedKeys.has(payload.key);
-                const active = !hasOwnSelection || isItemSelected;
-                return (
-                  <circle
-                    key={payload.key}
-                    cx={cx}
-                    cy={cy}
-                    r={isItemSelected ? 6 : 4}
-                    fill={palette.primary}
-                    fillOpacity={active ? 1 : 0.28}
-                    stroke={isDark ? '#0f172a' : '#ffffff'}
-                    strokeWidth={isItemSelected ? 2 : 1.5}
-                    className="cursor-pointer"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleItemClick(payload.key);
-                    }}
-                  />
-                );
-              }}
+              dot={
+                showDots
+                  ? (dotProps) => {
+                      const { cx, cy, payload } = dotProps as {
+                        cx?: number;
+                        cy?: number;
+                        payload?: CrossHighlightedDatum;
+                      };
+                      if (cx === undefined || cy === undefined || !payload) return <g key="empty" />;
+                      const isItemSelected = selectedKeys.has(payload.key);
+                      const highlighted = payload.isHighlighted;
+                      if (hasCrossHighlight && !highlighted) {
+                        return <g key={`dim_${payload.key}`} />;
+                      }
+                      return (
+                        <circle
+                          key={payload.key}
+                          cx={cx}
+                          cy={cy}
+                          r={isItemSelected || hasCrossHighlight ? 5.5 : 4}
+                          fill={palette.primary}
+                          fillOpacity={highlighted ? 1 : 0.28}
+                          stroke={isDark ? '#0f172a' : '#ffffff'}
+                          strokeWidth={isItemSelected || hasCrossHighlight ? 2 : 1.5}
+                          className="cursor-pointer"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleItemClick(payload.key);
+                          }}
+                        />
+                      );
+                    }
+                  : false
+              }
               activeDot={{
                 r: 6,
+                fill: palette.primary,
+                stroke: isDark ? '#0f172a' : '#ffffff',
+                strokeWidth: 2,
                 className: 'cursor-pointer',
                 onClick: (_e, dotPayload) => {
                   const wrapped = dotPayload as unknown as {
-                    payload?: AggregatedDatum;
+                    payload?: CrossHighlightedDatum;
                     index?: number;
                   };
                   const item =
@@ -486,16 +945,23 @@ export function VisualCard({
                 },
               }}
             />
-            {visual.trendLine && (
+            {showTrendLine && chartData.length > 1 && (
               <Line
-                type="monotone"
+                type={trendLineType === 'linear' ? 'linear' : 'monotone'}
+                name={trendSeriesName}
                 dataKey="trendValue"
-                stroke={isDark ? '#f59e0b' : '#d97706'}
+                stroke={
+                  palette.id === 'orange' || palette.id === 'amber'
+                    ? palette.colors[3] ?? '#2563eb'
+                    : isDark
+                      ? '#f59e0b'
+                      : '#d97706'
+                }
                 strokeWidth={2}
                 strokeDasharray="5 4"
                 dot={false}
                 activeDot={false}
-                legendType="none"
+                legendType={showLegend ? 'plainline' : 'none'}
               />
             )}
           </LineChart>
@@ -505,6 +971,7 @@ export function VisualCard({
 
     if (visual.type === 'pie') {
       const pieData = chartData.slice(0, 10);
+      const pieDataKey = hasCrossHighlight && hasSameFieldHighlight ? 'baselineValue' : 'value';
       return (
         <div className="flex h-full flex-col sm:flex-row">
           <div className="min-h-0 flex-1">
@@ -515,7 +982,7 @@ export function VisualCard({
                 />
                 <Pie
                   data={pieData}
-                  dataKey="value"
+                  dataKey={pieDataKey}
                   nameKey="label"
                   cx="50%"
                   cy="50%"
@@ -529,15 +996,17 @@ export function VisualCard({
                   }}
                 >
                   {pieData.map((entry, idx) => {
-                    const active = !hasOwnSelection || selectedKeys.has(entry.key);
                     const sliceColor = palette.colors[idx % palette.colors.length];
+                    const isHighlighted = entry.isHighlighted;
+                    const showStrongBorder =
+                      selectedKeys.has(entry.key) || (hasCrossHighlight && isHighlighted);
                     return (
                       <Cell
                         key={entry.key}
                         fill={sliceColor}
-                        fillOpacity={active ? 1 : 0.24}
+                        fillOpacity={isHighlighted ? 1 : 0.22}
                         stroke={
-                          selectedKeys.has(entry.key)
+                          showStrongBorder
                             ? isDark
                               ? '#f8fafc'
                               : '#0f172a'
@@ -545,7 +1014,7 @@ export function VisualCard({
                               ? '#0f172a'
                               : '#ffffff'
                         }
-                        strokeWidth={selectedKeys.has(entry.key) ? 2 : 1}
+                        strokeWidth={showStrongBorder ? 2 : 1}
                       />
                     );
                   })}
@@ -558,7 +1027,6 @@ export function VisualCard({
             role="list"
           >
             {pieData.map((entry, idx) => {
-              const active = !hasOwnSelection || selectedKeys.has(entry.key);
               const sliceColor = palette.colors[idx % palette.colors.length];
               return (
                 <li key={entry.key}>
@@ -566,7 +1034,7 @@ export function VisualCard({
                     type="button"
                     onClick={() => handleItemClick(entry.key)}
                     className={`flex w-full items-center gap-2 rounded px-1 py-0.5 text-left text-xs transition-opacity hover:bg-slate-100 dark:hover:bg-slate-800 ${
-                      active ? 'opacity-100' : 'opacity-40'
+                      entry.isHighlighted ? 'opacity-100 font-medium' : 'opacity-35'
                     }`}
                   >
                     <span
@@ -605,7 +1073,7 @@ export function VisualCard({
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
               {chartData.map((item) => {
                 const isRowSelected = selectedKeys.has(item.key);
-                const dimmed = hasOwnSelection && !isRowSelected;
+                const dimmed = !item.isHighlighted;
                 const pct =
                   totalTableSum > 0 ? Math.max(0, (item.value / totalTableSum) * 100) : 0;
                 return (
@@ -615,8 +1083,10 @@ export function VisualCard({
                     className={`cursor-pointer transition-colors ${
                       isRowSelected
                         ? 'bg-blue-50 font-medium dark:bg-blue-950/60'
-                        : 'hover:bg-slate-50 dark:hover:bg-slate-800/60'
-                    } ${dimmed ? 'opacity-40' : 'opacity-100'}`}
+                        : hasCrossHighlight && item.isHighlighted
+                          ? 'bg-blue-50/50 font-medium hover:bg-blue-50 dark:bg-blue-950/30 dark:hover:bg-blue-950/50'
+                          : 'hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                    } ${dimmed ? 'opacity-35' : 'opacity-100'}`}
                   >
                     <td className="max-w-[180px] truncate px-3 py-2 text-slate-800 dark:text-slate-200">
                       {item.label}
@@ -663,7 +1133,7 @@ export function VisualCard({
             <ul className="space-y-0.5" role="list">
               {filteredSlicerItems.map((item) => {
                 const isItemSelected = selectedKeys.has(item.key);
-                const dimmed = hasOwnSelection && !isItemSelected;
+                const dimmed = !item.isHighlighted;
                 return (
                   <li key={item.key}>
                     <button
@@ -674,7 +1144,7 @@ export function VisualCard({
                         isItemSelected
                           ? 'bg-blue-50 font-medium text-blue-900 dark:bg-blue-950/60 dark:text-blue-100'
                           : 'text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
-                      } ${dimmed ? 'opacity-45' : 'opacity-100'}`}
+                      } ${dimmed ? 'opacity-40' : 'opacity-100'}`}
                     >
                       <span className="flex min-w-0 items-center gap-2">
                         <span
@@ -689,7 +1159,7 @@ export function VisualCard({
                         <span className="truncate">{item.label}</span>
                       </span>
                       <span className="shrink-0 font-mono text-[11px] text-slate-400 tabular-nums dark:text-slate-500">
-                        {item.count}
+                        {item.filteredCount}
                       </span>
                     </button>
                   </li>
@@ -703,9 +1173,15 @@ export function VisualCard({
   };
 
   const bodyHeight = Math.max(100, visual.height - 46);
+  const bgOpacityPct = Math.max(0, Math.min(100, visual.backgroundOpacity ?? 100));
+  const bgAlpha = bgOpacityPct / 100;
+  const cardBackgroundColor = isDark
+    ? `rgba(15, 23, 42, ${bgAlpha})`
+    : `rgba(255, 255, 255, ${bgAlpha})`;
 
   return (
     <section
+      ref={cardRef}
       aria-label={visual.title}
       onClick={() => onSelect(visual.id)}
       onDragOver={(e) => {
@@ -714,16 +1190,31 @@ export function VisualCard({
       }}
       onDrop={(e) => {
         e.preventDefault();
-        onDropOnCard(visual.id);
+        e.stopPropagation();
+        onDropOnCard(visual.id, e.clientX);
       }}
-      className={`group relative col-span-12 flex flex-col rounded-xl border bg-white transition-shadow dark:bg-slate-900 ${colSpanClass} ${
+      onAnimationEnd={() => setHasEntered(true)}
+      className={`group relative col-span-12 flex flex-col rounded-xl border transition-shadow ${colSpanClass} ${
+        !hasEntered && !isBeingDragged ? 'animate-visual-enter' : ''
+      } ${
         isDragTarget
           ? 'border-blue-500 ring-2 ring-blue-500/30'
           : isSelected
             ? 'border-blue-500 ring-1 ring-blue-500/40 dark:border-blue-400'
             : 'border-slate-200 hover:border-slate-300 dark:border-slate-800 dark:hover:border-slate-700'
-      } ${isResizing ? 'select-none' : ''}`}
-      style={{ height: `${visual.height}px` }}
+      } ${isBeingDragged ? 'opacity-50' : ''} ${isResizing ? 'select-none' : ''}`}
+      style={
+        {
+          height: `${visual.height}px`,
+          backgroundColor: cardBackgroundColor,
+          ...(!hasEntered && entranceDelayMs > 0
+            ? { animationDelay: `${entranceDelayMs}ms` }
+            : {}),
+          ...(snappedColStart
+            ? { '--col-placement': `${snappedColStart} / span ${visual.colSpan}` }
+            : {}),
+        } as React.CSSProperties
+      }
     >
       {/* Visual header (drag handle + editable title + actions) */}
       <div
@@ -731,7 +1222,10 @@ export function VisualCard({
         onDragStart={(e) => {
           e.dataTransfer.effectAllowed = 'move';
           e.dataTransfer.setData('text/plain', visual.id);
-          onDragStartCard(visual.id);
+          const cardRect =
+            cardRef.current?.getBoundingClientRect() ??
+            (e.currentTarget as HTMLElement).getBoundingClientRect();
+          onDragStartCard(visual.id, e.clientX - cardRect.left);
         }}
         className="flex h-11 shrink-0 cursor-grab items-center justify-between gap-2 border-b border-slate-100 px-3 active:cursor-grabbing dark:border-slate-800"
       >

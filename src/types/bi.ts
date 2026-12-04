@@ -17,6 +17,10 @@ export type DateGranularity = 'full' | 'year' | 'quarter' | 'month';
 
 export type SortMode = 'value-desc' | 'value-asc' | 'label-asc';
 
+export type YAxisNumberFormat = 'none' | 'currency' | 'percentage' | 'compact';
+
+export type TrendLineType = 'linear' | 'exponential' | 'polynomial';
+
 export interface VisualConfig {
   id: string;
   type: VisualType;
@@ -27,15 +31,30 @@ export interface VisualConfig {
   dateGranularity: DateGranularity;
   colorPalette: string;
   donut?: boolean;
-  trendLine?: boolean;
+  showTrendLine?: boolean;
+  trendLineType?: TrendLineType;
+  showTrendLineLabel?: boolean;
+  trendLineLabel?: string;
+  showXAxis?: boolean;
+  showYAxis?: boolean;
+  yAxisFormat?: YAxisNumberFormat;
+  showLegend?: boolean;
+  showGridLines?: boolean;
+  showDots?: boolean;
+  showTooltip?: boolean;
+  seasonalityDetection?: boolean;
   sortMode?: SortMode;
   colSpan: number; // 3, 4, 6, 8, 9, 12 out of 12
+  colStart?: number; // 1..12 snapped starting column on desktop grid
   height: number; // px (220 - 560)
+  backgroundOpacity?: number; // 0 - 100%
 }
 
 export interface ActiveFilter {
   id: string;
   sourceVisualId: string;
+  pageId?: string;
+  isGlobal?: boolean;
   field: string;
   granularity: DateGranularity;
   values: string[];
@@ -45,6 +64,9 @@ export interface ReportPage {
   id: string;
   name: string;
   visuals: VisualConfig[];
+  datasetName?: string;
+  columns?: ColumnSchema[];
+  rows?: DataRow[];
 }
 
 export interface ReportDocument {

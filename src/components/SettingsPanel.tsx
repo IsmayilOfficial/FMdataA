@@ -1,10 +1,12 @@
 import {
   BarChart2,
   BarChart3,
+  Copy,
   Filter,
   Hash,
   LineChart as LineChartIcon,
   PieChart as PieChartIcon,
+  RotateCcw,
   Table2,
 } from 'lucide-react';
 import {
@@ -12,9 +14,12 @@ import {
   ColumnSchema,
   DateGranularity,
   SortMode,
+  TrendLineType,
   VisualConfig,
   VisualType,
+  YAxisNumberFormat,
 } from '../types/bi';
+import { clampColStart } from '../utils/gridSnapping';
 import { COLOR_PALETTES } from '../utils/palettes';
 
 interface SettingsPanelProps {
@@ -22,6 +27,7 @@ interface SettingsPanelProps {
   columns: ColumnSchema[];
   onUpdateVisual: (visualId: string, patch: Partial<VisualConfig>) => void;
   onQuickCreateVisual: (type: VisualType) => void;
+  onDuplicateVisual: (visualId: string) => void;
 }
 
 const VISUAL_TYPE_OPTIONS: Array<{
@@ -51,6 +57,7 @@ export function SettingsPanel({
   columns,
   onUpdateVisual,
   onQuickCreateVisual,
+  onDuplicateVisual,
 }: SettingsPanelProps) {
   if (columns.length === 0) {
     return (
@@ -106,6 +113,65 @@ export function SettingsPanel({
   const showDateHierarchy = showCategoryField && categoryColumn?.type === 'date';
   const showValueAndAgg = selectedVisual.type !== 'slicer';
   const showSortOrder = selectedVisual.type !== 'kpi';
+
+  const handleResetToDefaults = () => {
+    const type = selectedVisual.type;
+    const defaultCategoryCol =
+      (type === 'line'
+        ? columns.find((c) => c.type === 'date')
+        : undefined) ??
+      columns.find((c) => c.type !== 'number') ??
+      columns[0];
+    const defaultCategoryField = defaultCategoryCol?.name ?? '';
+
+    const numericCol = columns.find((c) => c.type === 'number');
+    const defaultValueField = numericCol?.name ?? columns[0]?.name ?? '';
+    const defaultAggregation: AggregationType =
+      type === 'slicer' ? 'count' : numericCol ? 'sum' : 'count';
+    const defaultDateGranularity: DateGranularity = 'month';
+    const defaultSortMode: SortMode =
+      defaultCategoryCol?.type === 'date' ? 'label-asc' : 'value-desc';
+    const defaultColorPalette = type === 'pie' ? 'classic' : 'blue';
+    const defaultColSpan = type === 'kpi' ? 3 : type === 'slicer' ? 4 : 6;
+    const defaultHeight = type === 'kpi' ? 180 : 320;
+
+    const defaultTitleMap: Record<VisualType, string> = {
+      kpi: `${defaultAggregation === 'sum' ? 'Total' : 'Count of'} ${defaultValueField}`,
+      column: `${defaultValueField} by ${defaultCategoryField}`,
+      bar: `${defaultValueField} by ${defaultCategoryField}`,
+      line: `${defaultValueField} over ${defaultCategoryField}`,
+      pie: `${defaultValueField} share by ${defaultCategoryField}`,
+      table: `${defaultCategoryField} summary`,
+      slicer: `Filter by ${defaultCategoryField}`,
+    };
+
+    onUpdateVisual(selectedVisual.id, {
+      title: defaultTitleMap[type],
+      categoryField: defaultCategoryField,
+      valueField: defaultValueField,
+      aggregation: defaultAggregation,
+      dateGranularity: defaultDateGranularity,
+      colorPalette: defaultColorPalette,
+      donut: type === 'pie',
+      showTrendLine: false,
+      trendLineType: 'linear',
+      showTrendLineLabel: true,
+      trendLineLabel: '',
+      showXAxis: true,
+      showYAxis: true,
+      yAxisFormat: 'none',
+      showLegend: false,
+      showGridLines: true,
+      showDots: true,
+      showTooltip: true,
+      seasonalityDetection: false,
+      sortMode: defaultSortMode,
+      colSpan: defaultColSpan,
+      colStart: undefined,
+      height: defaultHeight,
+      backgroundOpacity: 100,
+    });
+  };
 
   return (
     <aside
@@ -318,19 +384,329 @@ export function SettingsPanel({
 
         {/* Line Chart Options */}
         {selectedVisual.type === 'line' && (
-          <div className="settings-panel-line-chart-options">
-            <label className="flex cursor-pointer items-center justify-between rounded-md border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 dark:border-slate-700 dark:text-slate-300">
-              <span>Smoothed trend line</span>
-              <input
-                type="checkbox"
-                checked={Boolean(selectedVisual.trendLine)}
-                onChange={(e) =>
-                  onUpdateVisual(selectedVisual.id, { trendLine: e.target.checked })
+          <div className="settings-panel-line-chart-options space-y-2.5">
+            <div className="flex items-center justify-between rounded-md border border-slate-200 px-3 py-2 dark:border-slate-700">
+              <label
+                htmlFor="vis-show-trend-line"
+                className="cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-300"
+              >
+                Trend line
+              </label>
+              <button
+                id="vis-show-trend-line"
+                type="button"
+                role="switch"
+                aria-checked={Boolean(selectedVisual.showTrendLine)}
+                aria-label="Trend line"
+                onClick={() =>
+                  onUpdateVisual(selectedVisual.id, {
+                    showTrendLine: !selectedVisual.showTrendLine,
+                  })
                 }
-                aria-label="Smoothed trend line"
-                className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
-              />
-            </label>
+                className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${
+                  selectedVisual.showTrendLine
+                    ? 'bg-blue-600 dark:bg-blue-500'
+                    : 'bg-slate-300 dark:bg-slate-600'
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
+                    selectedVisual.showTrendLine ? 'translate-x-4' : 'translate-x-0'
+                  }`}
+                />
+              </button>
+            </div>
+
+            <div>
+              <label
+                htmlFor="vis-trend-line-type"
+                className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300"
+              >
+                Trend line type
+              </label>
+              <select
+                id="vis-trend-line-type"
+                value={selectedVisual.trendLineType ?? 'linear'}
+                onChange={(e) =>
+                  onUpdateVisual(selectedVisual.id, {
+                    trendLineType: e.target.value as TrendLineType,
+                  })
+                }
+                className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+              >
+                <option value="linear">Linear</option>
+                <option value="exponential">Exponential</option>
+                <option value="polynomial">Polynomial (2nd degree)</option>
+              </select>
+            </div>
+
+            <div className="space-y-1.5 rounded-md border border-slate-200 px-3 py-2 dark:border-slate-700">
+              <label className="flex cursor-pointer items-center justify-between text-xs font-medium text-slate-700 dark:text-slate-300">
+                <span>Show trendline label</span>
+                <input
+                  type="checkbox"
+                  checked={selectedVisual.showTrendLineLabel ?? true}
+                  onChange={(e) =>
+                    onUpdateVisual(selectedVisual.id, {
+                      showTrendLineLabel: e.target.checked,
+                    })
+                  }
+                  className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                />
+              </label>
+
+              {(selectedVisual.showTrendLineLabel ?? true) && (
+                <input
+                  type="text"
+                  value={selectedVisual.trendLineLabel ?? ''}
+                  onChange={(e) =>
+                    onUpdateVisual(selectedVisual.id, { trendLineLabel: e.target.value })
+                  }
+                  placeholder="Auto (regression formula)"
+                  aria-label="Custom trendline label"
+                  className="w-full rounded border border-slate-200 bg-slate-50 px-2 py-1 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                />
+              )}
+            </div>
+
+            <div className="flex items-center justify-between rounded-md border border-slate-200 px-3 py-2 dark:border-slate-700">
+              <label
+                htmlFor="vis-show-legend"
+                className="cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-300"
+              >
+                Show legend
+              </label>
+              <button
+                id="vis-show-legend"
+                type="button"
+                role="switch"
+                aria-checked={Boolean(selectedVisual.showLegend)}
+                aria-label="Show legend"
+                onClick={() =>
+                  onUpdateVisual(selectedVisual.id, {
+                    showLegend: !selectedVisual.showLegend,
+                  })
+                }
+                className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${
+                  selectedVisual.showLegend
+                    ? 'bg-blue-600 dark:bg-blue-500'
+                    : 'bg-slate-300 dark:bg-slate-600'
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
+                    selectedVisual.showLegend ? 'translate-x-4' : 'translate-x-0'
+                  }`}
+                />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between rounded-md border border-slate-200 px-3 py-2 dark:border-slate-700">
+              <label
+                htmlFor="vis-show-grid-lines"
+                className="cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-300"
+              >
+                Show grid lines
+              </label>
+              <button
+                id="vis-show-grid-lines"
+                type="button"
+                role="switch"
+                aria-checked={selectedVisual.showGridLines ?? true}
+                aria-label="Show grid lines"
+                onClick={() =>
+                  onUpdateVisual(selectedVisual.id, {
+                    showGridLines: !(selectedVisual.showGridLines ?? true),
+                  })
+                }
+                className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${
+                  (selectedVisual.showGridLines ?? true)
+                    ? 'bg-blue-600 dark:bg-blue-500'
+                    : 'bg-slate-300 dark:bg-slate-600'
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
+                    (selectedVisual.showGridLines ?? true) ? 'translate-x-4' : 'translate-x-0'
+                  }`}
+                />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between rounded-md border border-slate-200 px-3 py-2 dark:border-slate-700">
+              <label
+                htmlFor="vis-show-dots"
+                className="cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-300"
+              >
+                Show data points
+              </label>
+              <button
+                id="vis-show-dots"
+                type="button"
+                role="switch"
+                aria-checked={selectedVisual.showDots ?? true}
+                aria-label="Show data points"
+                onClick={() =>
+                  onUpdateVisual(selectedVisual.id, {
+                    showDots: !(selectedVisual.showDots ?? true),
+                  })
+                }
+                className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${
+                  (selectedVisual.showDots ?? true)
+                    ? 'bg-blue-600 dark:bg-blue-500'
+                    : 'bg-slate-300 dark:bg-slate-600'
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
+                    (selectedVisual.showDots ?? true) ? 'translate-x-4' : 'translate-x-0'
+                  }`}
+                />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between rounded-md border border-slate-200 px-3 py-2 dark:border-slate-700">
+              <label
+                htmlFor="vis-show-tooltip"
+                className="cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-300"
+              >
+                Show tooltip
+              </label>
+              <button
+                id="vis-show-tooltip"
+                type="button"
+                role="switch"
+                aria-checked={selectedVisual.showTooltip ?? true}
+                aria-label="Show tooltip"
+                onClick={() =>
+                  onUpdateVisual(selectedVisual.id, {
+                    showTooltip: !(selectedVisual.showTooltip ?? true),
+                  })
+                }
+                className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${
+                  (selectedVisual.showTooltip ?? true)
+                    ? 'bg-blue-600 dark:bg-blue-500'
+                    : 'bg-slate-300 dark:bg-slate-600'
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
+                    (selectedVisual.showTooltip ?? true) ? 'translate-x-4' : 'translate-x-0'
+                  }`}
+                />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between rounded-md border border-slate-200 px-3 py-2 dark:border-slate-700">
+              <label
+                htmlFor="vis-seasonality-detection"
+                className="cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-300"
+              >
+                Seasonality Detection
+              </label>
+              <button
+                id="vis-seasonality-detection"
+                type="button"
+                role="switch"
+                aria-checked={Boolean(selectedVisual.seasonalityDetection)}
+                aria-label="Seasonality Detection"
+                onClick={() =>
+                  onUpdateVisual(selectedVisual.id, {
+                    seasonalityDetection: !selectedVisual.seasonalityDetection,
+                  })
+                }
+                className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${
+                  selectedVisual.seasonalityDetection
+                    ? 'bg-blue-600 dark:bg-blue-500'
+                    : 'bg-slate-300 dark:bg-slate-600'
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
+                    selectedVisual.seasonalityDetection ? 'translate-x-4' : 'translate-x-0'
+                  }`}
+                />
+              </button>
+            </div>
+
+            <div>
+              <label
+                htmlFor="vis-line-palette-select"
+                className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300"
+              >
+                Chart color palette
+              </label>
+              <select
+                id="vis-line-palette-select"
+                value={selectedVisual.colorPalette}
+                onChange={(e) =>
+                  onUpdateVisual(selectedVisual.id, { colorPalette: e.target.value })
+                }
+                className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+              >
+                {COLOR_PALETTES.map((pal) => (
+                  <option key={pal.id} value={pal.id}>
+                    {pal.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="flex cursor-pointer items-center justify-between rounded-md border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 dark:border-slate-700 dark:text-slate-300">
+                <span>Show X axis</span>
+                <input
+                  type="checkbox"
+                  checked={selectedVisual.showXAxis ?? true}
+                  onChange={(e) =>
+                    onUpdateVisual(selectedVisual.id, { showXAxis: e.target.checked })
+                  }
+                  className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                />
+              </label>
+
+              <label className="flex cursor-pointer items-center justify-between rounded-md border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 dark:border-slate-700 dark:text-slate-300">
+                <span>Show Y axis</span>
+                <input
+                  type="checkbox"
+                  checked={selectedVisual.showYAxis ?? true}
+                  onChange={(e) =>
+                    onUpdateVisual(selectedVisual.id, { showYAxis: e.target.checked })
+                  }
+                  className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                />
+              </label>
+            </div>
+
+            <div>
+              <label
+                htmlFor="vis-yaxis-format-select"
+                className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300"
+              >
+                Y-axis number format
+              </label>
+              <select
+                id="vis-yaxis-format-select"
+                value={selectedVisual.yAxisFormat ?? 'none'}
+                onChange={(e) =>
+                  onUpdateVisual(selectedVisual.id, {
+                    yAxisFormat: e.target.value as YAxisNumberFormat,
+                  })
+                }
+                className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+              >
+                <option value="none">None</option>
+                <option value="currency">Currency ($)</option>
+                <option value="percentage">Percentage (%)</option>
+                <option value="compact">Compact (K/M)</option>
+              </select>
+            </div>
           </div>
         )}
 
@@ -366,6 +742,30 @@ export function SettingsPanel({
           </div>
         </div>
 
+        {/* Card Background Opacity */}
+        <div>
+          <div className="mb-1 flex items-center justify-between text-xs font-medium text-slate-700 dark:text-slate-300">
+            <label htmlFor="vis-bg-opacity-range">Background opacity</label>
+            <span className="font-mono text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
+              {selectedVisual.backgroundOpacity ?? 100}%
+            </span>
+          </div>
+          <input
+            id="vis-bg-opacity-range"
+            type="range"
+            min={0}
+            max={100}
+            step={5}
+            value={selectedVisual.backgroundOpacity ?? 100}
+            onChange={(e) =>
+              onUpdateVisual(selectedVisual.id, {
+                backgroundOpacity: Number(e.target.value),
+              })
+            }
+            className="w-full accent-blue-600"
+          />
+        </div>
+
         {/* Grid Size */}
         <div className="border-t border-slate-200 pt-3 dark:border-slate-800">
           <span className="mb-2 block text-xs font-medium text-slate-700 dark:text-slate-300">
@@ -382,9 +782,13 @@ export function SettingsPanel({
               <select
                 id="vis-width-select"
                 value={selectedVisual.colSpan}
-                onChange={(e) =>
-                  onUpdateVisual(selectedVisual.id, { colSpan: Number(e.target.value) })
-                }
+                onChange={(e) => {
+                  const nextColSpan = Number(e.target.value);
+                  onUpdateVisual(selectedVisual.id, {
+                    colSpan: nextColSpan,
+                    colStart: clampColStart(selectedVisual.colStart, nextColSpan),
+                  });
+                }}
                 className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
               >
                 {WIDTH_OPTIONS.map((w) => (
@@ -394,6 +798,21 @@ export function SettingsPanel({
                 ))}
               </select>
             </div>
+
+            {selectedVisual.colStart !== undefined && (
+              <div className="flex items-center justify-between rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] dark:border-slate-700 dark:bg-slate-800/70">
+                <span className="text-slate-600 tabular-nums dark:text-slate-300">
+                  Snapped to column {selectedVisual.colStart}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onUpdateVisual(selectedVisual.id, { colStart: undefined })}
+                  className="font-medium text-blue-600 hover:underline dark:text-blue-400"
+                >
+                  Auto
+                </button>
+              </div>
+            )}
 
             <div>
               <div className="mb-1 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
@@ -414,6 +833,26 @@ export function SettingsPanel({
               />
             </div>
           </div>
+        </div>
+
+        {/* Duplicate & Reset actions */}
+        <div className="space-y-2 border-t border-slate-200 pt-3 dark:border-slate-800">
+          <button
+            type="button"
+            onClick={() => onDuplicateVisual(selectedVisual.id)}
+            className="inline-flex w-full items-center justify-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+          >
+            <Copy className="h-3.5 w-3.5" />
+            Duplicate
+          </button>
+          <button
+            type="button"
+            onClick={handleResetToDefaults}
+            className="inline-flex w-full items-center justify-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            Reset to defaults
+          </button>
         </div>
       </div>
     </aside>

@@ -4,6 +4,7 @@ import {
   Database,
   Download,
   FileJson,
+  FilePlus,
   FileSpreadsheet,
   FolderOpen,
   Image as ImageIcon,
@@ -20,12 +21,15 @@ interface TopToolbarProps {
   activeTab: 'report' | 'data' | 'insights';
   onTabChange: (tab: 'report' | 'data' | 'insights') => void;
   hasData: boolean;
+  hasFilteredRows: boolean;
   isDark: boolean;
   isExporting: boolean;
   onToggleTheme: () => void;
   onUploadDataClick: () => void;
+  onImportCsvExcelClick: () => void;
   onLoadSampleClick: () => void;
   onAddVisualClick: () => void;
+  onExportCsv: () => void;
   onExportPng: () => void;
   onExportPdf: () => void;
   onExportJson: () => void;
@@ -36,12 +40,15 @@ export function TopToolbar({
   activeTab,
   onTabChange,
   hasData,
+  hasFilteredRows,
   isDark,
   isExporting,
   onToggleTheme,
   onUploadDataClick,
+  onImportCsvExcelClick,
   onLoadSampleClick,
   onAddVisualClick,
+  onExportCsv,
   onExportPng,
   onExportPdf,
   onExportJson,
@@ -62,7 +69,7 @@ export function TopToolbar({
   }, [menuOpen]);
 
   return (
-    <header className="flex shrink-0 items-center justify-between gap-4 border-b border-slate-200 bg-white px-4 py-2.5 dark:border-slate-800 dark:bg-slate-900">
+    <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-4 py-2.5 dark:border-slate-800 dark:bg-slate-900">
       {/* Left: Brand + View tabs */}
       <div className="flex items-center gap-4">
         <div className="flex shrink-0 items-center gap-2">
@@ -125,7 +132,7 @@ export function TopToolbar({
       </div>
 
       {/* Right: Actions */}
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <button
           type="button"
           onClick={onUploadDataClick}
@@ -133,6 +140,16 @@ export function TopToolbar({
         >
           <Upload className="h-3.5 w-3.5" />
           Upload file
+        </button>
+
+        <button
+          type="button"
+          onClick={onImportCsvExcelClick}
+          title="Import a CSV or Excel file and append it as a new page in the dashboard"
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium whitespace-nowrap text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+        >
+          <FilePlus className="h-3.5 w-3.5" />
+          Import CSV/Excel
         </button>
 
         <button
@@ -152,6 +169,23 @@ export function TopToolbar({
           >
             <Plus className="h-3.5 w-3.5" />
             Add visual
+          </button>
+        )}
+
+        {hasData && (
+          <button
+            type="button"
+            onClick={onExportCsv}
+            disabled={!hasFilteredRows}
+            title={
+              hasFilteredRows
+                ? 'Download currently filtered rows as a CSV file'
+                : 'No filtered rows available to export'
+            }
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium whitespace-nowrap text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Export to CSV
           </button>
         )}
 

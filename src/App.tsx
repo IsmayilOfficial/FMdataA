@@ -8,6 +8,7 @@ import { InsightsTab } from './components/InsightsTab';
 import { PageTabs } from './components/PageTabs';
 import { SettingsPanel } from './components/SettingsPanel';
 import { TopToolbar } from './components/TopToolbar';
+import { TrendInsightsDrawer } from './components/TrendInsightsDrawer';
 import { VisualCard } from './components/VisualCard';
 import {
   ActiveFilter,
@@ -24,10 +25,16 @@ import { parseUploadedFile } from './utils/dataParser';
 import {
   exportCanvasPdf,
   exportCanvasPng,
+  exportFilteredCsv,
   exportReportJson,
   importReportJson,
 } from './utils/exporters';
+import { GRID_COLUMNS, calculateSnappedColumn } from './utils/gridSnapping';
 import { getSampleDataset } from './utils/sampleData';
+import {
+  GeminiTrendAnalysisResult,
+  runGeminiTrendAnalysis,
+} from './utils/trendAnalysisClient';
 
 const REPORT_STORAGE_KEY = 'mini_bi_report_v1';
 const THEME_STORAGE_KEY = 'mini_bi_theme_v1';
@@ -98,9 +105,18 @@ export default function App() {
 
   const [draggedVisualId, setDraggedVisualId] = useState<string | null>(null);
   const [dragOverVisualId, setDragOverVisualId] = useState<string | null>(null);
+  const [dragGrabOffsetX, setDragGrabOffsetX] = useState(0);
+  const [dragSnapColStart, setDragSnapColStart] = useState<number | null>(null);
   const [gridWidth, setGridWidth] = useState(960);
 
+  const [trendDrawerOpen, setTrendDrawerOpen] = useState(false);
+  const [trendLoading, setTrendLoading] = useState(false);
+  const [trendError, setTrendError] = useState<string | null>(null);
+  const [trendResult, setTrendResult] = useState<GeminiTrendAnalysisResult | null>(null);
+  const [lastAnalyzedSignature, setLastAnalyzedSignature] = useState<string>('');
+
   const dataFileInputRef = useRef<HTMLInputElement>(null);
+  const appendFileInputRef = useRef<HTMLInputElement>(null);
   const jsonFileInputRef = useRef<HTMLInputElement>(null);
   const canvasGridRef = useRef<HTMLDivElement>(null);
 
@@ -123,6 +139,17 @@ export default function App() {
     }
   }, [report]);
 
+  const activePage: ReportPage = useMemo(() => {
+    return (
+      report.pages.find((p) => p.id === report.activePageId) ??
+      report.pages[0] ?? { id: 'page_1', name: 'Page 1', visuals: [] }
+    );
+  }, [report.pages, report.activePageId]);
+
+  const activeDatasetName = activePage.datasetName ?? report.datasetName;
+  const activeColumns = activePage.columns ?? report.columns;
+  const activeRows = activePage.rows ?? report.rows;
+
   // Track grid container width for responsive drag-to-resize column snapping
   useEffect(() => {
     const el = canvasGridRef.current;
@@ -136,71 +163,112 @@ export default function App() {
     });
     observer.observe(el);
     return () => observer.disconnect();
-  }, [activeTab, report.columns.length]);
-
-  const activePage: ReportPage = useMemo(() => {
-    return (
-      report.pages.find((p) => p.id === report.activePageId) ??
-      report.pages[0] ?? { id: 'page_1', name: 'Page 1', visuals: [] }
-    );
-  }, [report.pages, report.activePageId]);
+  }, [activeTab, activeColumns.length, activePage.id]);
 
   const selectedVisual = useMemo(
     () => activePage.visuals.find((v) => v.id === selectedVisualId) ?? null,
     [activePage.visuals, selectedVisualId]
   );
 
+  const draggedVisual = useMemo(
+    () => activePage.visuals.find((v) => v.id === draggedVisualId) ?? null,
+    [activePage.visuals, draggedVisualId]
+  );
+
+  const activePageFilters = useMemo(
+    () =>
+      report.filters.filter(
+        (f) => f.isGlobal || !f.pageId || f.pageId === activePage.id
+      ),
+    [report.filters, activePage.id]
+  );
+
   const filteredRowsList = useMemo(
-    () => filterRows(report.rows, report.columns, report.filters),
-    [report.rows, report.columns, report.filters]
+    () => filterRows(activeRows, activeColumns, activePageFilters),
+    [activeRows, activeColumns, activePageFilters]
   );
 
   const filteredRowCount = filteredRowsList.length;
 
-  const hasData = report.columns.length > 0 && report.rows.length > 0;
+  const hasData = activeColumns.length > 0 && activeRows.length > 0;
+
+  const slicerVisualIds = useMemo(
+    () =>
+      report.pages.flatMap((p) =>
+        p.visuals.filter((v) => v.type === 'slicer').map((v) => v.id)
+      ),
+    [report.pages]
+  );
+
+  const seasonalityDetectionEnabled = useMemo(() => {
+    if (selectedVisual?.type === 'line') {
+      return Boolean(selectedVisual.seasonalityDetection);
+    }
+    return activePage.visuals.some(
+      (v) => v.type === 'line' && Boolean(v.seasonalityDetection)
+    );
+  }, [selectedVisual, activePage.visuals]);
+
+  const currentSliceSignature = useMemo(
+    () =>
+      JSON.stringify({
+        datasetName: activeDatasetName,
+        rowCount: activeRows.length,
+        filters: activePageFilters,
+        seasonalityDetection: seasonalityDetectionEnabled,
+      }),
+    [activeDatasetName, activeRows.length, activePageFilters, seasonalityDetectionEnabled]
+  );
+
+  const isTrendStale =
+    Boolean(trendResult) &&
+    lastAnalyzedSignature !== '' &&
+    lastAnalyzedSignature !== currentSliceSignature;
+
+  const buildStarterVisuals = (columns: ColumnSchema[]): VisualConfig[] => {
+    const firstCat = columns.find((c) => c.type !== 'number')?.name ?? columns[0].name;
+    const firstVal = columns.find((c) => c.type === 'number')?.name ?? columns[0].name;
+    const hasNumeric = columns.some((c) => c.type === 'number');
+    const stamp = `${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+
+    return [
+      {
+        id: `vis_${stamp}_1`,
+        type: 'kpi',
+        title: hasNumeric ? `Total ${firstVal}` : 'Total rows',
+        categoryField: firstCat,
+        valueField: firstVal,
+        aggregation: hasNumeric ? 'sum' : 'count',
+        dateGranularity: 'month',
+        colorPalette: 'blue',
+        colSpan: 4,
+        height: 180,
+      },
+      {
+        id: `vis_${stamp}_2`,
+        type: 'column',
+        title: `${hasNumeric ? firstVal : 'Count'} by ${firstCat}`,
+        categoryField: firstCat,
+        valueField: firstVal,
+        aggregation: hasNumeric ? 'sum' : 'count',
+        dateGranularity: 'month',
+        colorPalette: 'blue',
+        sortMode:
+          columns.find((c) => c.name === firstCat)?.type === 'date'
+            ? 'label-asc'
+            : 'value-desc',
+        colSpan: 8,
+        height: 320,
+      },
+    ];
+  };
 
   // Data loading handlers
   const handleFileUpload = async (file: File) => {
     setErrorMessage(null);
     try {
       const parsed = await parseUploadedFile(file);
-      const firstCat =
-        parsed.columns.find((c) => c.type !== 'number')?.name ?? parsed.columns[0].name;
-      const firstVal =
-        parsed.columns.find((c) => c.type === 'number')?.name ?? parsed.columns[0].name;
-      const hasNumeric = parsed.columns.some((c) => c.type === 'number');
-
-      // Seed one helpful starter visual when uploading a fresh dataset
-      const starterVisuals: VisualConfig[] = [
-        {
-          id: `vis_${Date.now()}_1`,
-          type: 'kpi',
-          title: hasNumeric ? `Total ${firstVal}` : 'Total rows',
-          categoryField: firstCat,
-          valueField: firstVal,
-          aggregation: hasNumeric ? 'sum' : 'count',
-          dateGranularity: 'month',
-          colorPalette: 'blue',
-          colSpan: 4,
-          height: 180,
-        },
-        {
-          id: `vis_${Date.now()}_2`,
-          type: 'column',
-          title: `${hasNumeric ? firstVal : 'Count'} by ${firstCat}`,
-          categoryField: firstCat,
-          valueField: firstVal,
-          aggregation: hasNumeric ? 'sum' : 'count',
-          dateGranularity: 'month',
-          colorPalette: 'blue',
-          sortMode:
-            parsed.columns.find((c) => c.name === firstCat)?.type === 'date'
-              ? 'label-asc'
-              : 'value-desc',
-          colSpan: 8,
-          height: 320,
-        },
-      ];
+      const starterVisuals = buildStarterVisuals(parsed.columns);
 
       const pageId = `page_${Date.now()}`;
       setReport({
@@ -211,6 +279,71 @@ export default function App() {
         pages: [{ id: pageId, name: 'Page 1', visuals: starterVisuals }],
         activePageId: pageId,
         filters: [],
+      });
+      setSelectedVisualId(starterVisuals[1].id);
+      setActiveTab('report');
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'Could not parse this file. Check that it is valid.'
+      );
+    }
+  };
+
+  const handleImportDatasetFile = async (file: File) => {
+    setErrorMessage(null);
+    try {
+      const parsed = await parseUploadedFile(file);
+      const starterVisuals = buildStarterVisuals(parsed.columns);
+      const hasExistingData =
+        report.columns.length > 0 || report.pages.some((p) => (p.columns?.length ?? 0) > 0);
+
+      if (!hasExistingData) {
+        const pageId = `page_${Date.now()}`;
+        setReport({
+          version: 1,
+          datasetName: parsed.datasetName,
+          columns: parsed.columns,
+          rows: parsed.rows,
+          pages: [
+            {
+              id: pageId,
+              name: parsed.datasetName || 'Page 1',
+              visuals: starterVisuals,
+            },
+          ],
+          activePageId: pageId,
+          filters: [],
+        });
+        setSelectedVisualId(starterVisuals[1].id);
+        setActiveTab('report');
+        return;
+      }
+
+      const newPageId = `page_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+      setReport((prev) => {
+        const existingNames = new Set(prev.pages.map((p) => p.name.toLowerCase()));
+        const baseName = parsed.datasetName || `Page ${prev.pages.length + 1}`;
+        let uniqueName = baseName;
+        let suffix = 2;
+        while (existingNames.has(uniqueName.toLowerCase())) {
+          uniqueName = `${baseName} (${suffix})`;
+          suffix++;
+        }
+
+        const newPage: ReportPage = {
+          id: newPageId,
+          name: uniqueName,
+          visuals: starterVisuals,
+          datasetName: parsed.datasetName,
+          columns: parsed.columns,
+          rows: parsed.rows,
+        };
+
+        return {
+          ...prev,
+          pages: [...prev.pages, newPage],
+          activePageId: newPageId,
+        };
       });
       setSelectedVisualId(starterVisuals[1].id);
       setActiveTab('report');
@@ -240,25 +373,53 @@ export default function App() {
   // Clean data actions
   const handleRenameColumn = (columnId: string, newName: string) => {
     setReport((prev) => {
-      const target = prev.columns.find((c) => c.id === columnId);
+      const currentPage = prev.pages.find((p) => p.id === activePage.id);
+      const isPageDataset = Boolean(currentPage?.columns && currentPage?.rows);
+      const sourceCols = isPageDataset ? currentPage!.columns! : prev.columns;
+      const target = sourceCols.find((c) => c.id === columnId);
       if (!target || target.name === newName) return prev;
       const oldName = target.name;
 
-      const columns = prev.columns.map((c) => (c.id === columnId ? { ...c, name: newName } : c));
-      const rows = prev.rows.map((row) => {
-        const nextRow = { ...row };
-        nextRow[newName] = nextRow[oldName];
-        delete nextRow[oldName];
-        return nextRow;
-      });
-      const pages = prev.pages.map((p) => ({
-        ...p,
-        visuals: p.visuals.map((v) => ({
+      const renameCols = (cols: ColumnSchema[]) =>
+        cols.map((c) => (c.id === columnId ? { ...c, name: newName } : c));
+      const renameRows = (rowsList: typeof prev.rows) =>
+        rowsList.map((row) => {
+          const nextRow = { ...row };
+          nextRow[newName] = nextRow[oldName];
+          delete nextRow[oldName];
+          return nextRow;
+        });
+      const renameVisuals = (visuals: VisualConfig[]) =>
+        visuals.map((v) => ({
           ...v,
           categoryField: v.categoryField === oldName ? newName : v.categoryField,
           valueField: v.valueField === oldName ? newName : v.valueField,
-        })),
-      }));
+        }));
+
+      if (isPageDataset) {
+        const pages = prev.pages.map((p) =>
+          p.id === activePage.id && p.columns && p.rows
+            ? {
+                ...p,
+                columns: renameCols(p.columns),
+                rows: renameRows(p.rows),
+                visuals: renameVisuals(p.visuals),
+              }
+            : p
+        );
+        const filters = prev.filters.map((f) =>
+          f.field === oldName && (f.pageId === activePage.id || f.isGlobal)
+            ? { ...f, field: newName }
+            : f
+        );
+        return { ...prev, pages, filters };
+      }
+
+      const columns = renameCols(prev.columns);
+      const rows = renameRows(prev.rows);
+      const pages = prev.pages.map((p) =>
+        p.columns ? p : { ...p, visuals: renameVisuals(p.visuals) }
+      );
       const filters = prev.filters.map((f) =>
         f.field === oldName ? { ...f, field: newName } : f
       );
@@ -268,39 +429,78 @@ export default function App() {
   };
 
   const handleChangeColumnType = (columnId: string, newType: ColumnType) => {
-    setReport((prev) => ({
-      ...prev,
-      columns: prev.columns.map((c) => (c.id === columnId ? { ...c, type: newType } : c)),
-    }));
+    setReport((prev) => {
+      const currentPage = prev.pages.find((p) => p.id === activePage.id);
+      if (currentPage?.columns && currentPage?.rows) {
+        return {
+          ...prev,
+          pages: prev.pages.map((p) =>
+            p.id === activePage.id && p.columns
+              ? {
+                  ...p,
+                  columns: p.columns.map((c) => (c.id === columnId ? { ...c, type: newType } : c)),
+                }
+              : p
+          ),
+        };
+      }
+      return {
+        ...prev,
+        columns: prev.columns.map((c) => (c.id === columnId ? { ...c, type: newType } : c)),
+      };
+    });
   };
 
   const handleRemoveColumn = (columnId: string) => {
     setReport((prev) => {
-      if (prev.columns.length <= 1) return prev;
-      const target = prev.columns.find((c) => c.id === columnId);
+      const currentPage = prev.pages.find((p) => p.id === activePage.id);
+      const isPageDataset = Boolean(currentPage?.columns && currentPage?.rows);
+      const sourceCols = isPageDataset ? currentPage!.columns! : prev.columns;
+      if (sourceCols.length <= 1) return prev;
+      const target = sourceCols.find((c) => c.id === columnId);
       if (!target) return prev;
 
-      const remainingCols = prev.columns.filter((c) => c.id !== columnId);
+      const remainingCols = sourceCols.filter((c) => c.id !== columnId);
       const fallbackText =
         remainingCols.find((c) => c.type !== 'number')?.name ?? remainingCols[0].name;
       const fallbackNum =
         remainingCols.find((c) => c.type === 'number')?.name ?? remainingCols[0].name;
 
-      const rows = prev.rows.map((row) => {
-        const next = { ...row };
-        delete next[target.name];
-        return next;
-      });
+      const stripRows = (rowsList: typeof prev.rows) =>
+        rowsList.map((row) => {
+          const next = { ...row };
+          delete next[target.name];
+          return next;
+        });
 
-      const pages = prev.pages.map((p) => ({
-        ...p,
-        visuals: p.visuals.map((v) => ({
+      const remapVisuals = (visuals: VisualConfig[]) =>
+        visuals.map((v) => ({
           ...v,
           categoryField: v.categoryField === target.name ? fallbackText : v.categoryField,
           valueField: v.valueField === target.name ? fallbackNum : v.valueField,
-        })),
-      }));
+        }));
 
+      if (isPageDataset) {
+        const pages = prev.pages.map((p) =>
+          p.id === activePage.id && p.columns && p.rows
+            ? {
+                ...p,
+                columns: remainingCols,
+                rows: stripRows(p.rows),
+                visuals: remapVisuals(p.visuals),
+              }
+            : p
+        );
+        const filters = prev.filters.filter(
+          (f) => !(f.field === target.name && (f.pageId === activePage.id || f.isGlobal))
+        );
+        return { ...prev, pages, filters };
+      }
+
+      const rows = stripRows(prev.rows);
+      const pages = prev.pages.map((p) =>
+        p.columns ? p : { ...p, visuals: remapVisuals(p.visuals) }
+      );
       const filters = prev.filters.filter((f) => f.field !== target.name);
 
       return { ...prev, columns: remainingCols, rows, pages, filters };
@@ -314,7 +514,7 @@ export default function App() {
     exactMatch: boolean
   ): number => {
     let replacedCount = 0;
-    const nextRows = report.rows.map((row) => {
+    const nextRows = activeRows.map((row) => {
       const current = row[columnName];
       const str = current === null || current === undefined ? '' : String(current);
       if (exactMatch) {
@@ -330,12 +530,26 @@ export default function App() {
     });
 
     if (replacedCount > 0) {
-      setReport((prev) => ({
-        ...prev,
-        rows: nextRows,
-        // Clear filters on modified column so stale value filters don't hide everything
-        filters: prev.filters.filter((f) => f.field !== columnName),
-      }));
+      setReport((prev) => {
+        const currentPage = prev.pages.find((p) => p.id === activePage.id);
+        if (currentPage?.columns && currentPage?.rows) {
+          return {
+            ...prev,
+            pages: prev.pages.map((p) =>
+              p.id === activePage.id ? { ...p, rows: nextRows } : p
+            ),
+            filters: prev.filters.filter(
+              (f) => !(f.field === columnName && (f.pageId === activePage.id || f.isGlobal))
+            ),
+          };
+        }
+        return {
+          ...prev,
+          rows: nextRows,
+          // Clear filters on modified column so stale value filters don't hide everything
+          filters: prev.filters.filter((f) => f.field !== columnName),
+        };
+      });
     }
     return replacedCount;
   };
@@ -357,11 +571,11 @@ export default function App() {
   };
 
   const handleQuickCreateVisual = (type: VisualType) => {
-    if (report.columns.length === 0) return;
+    if (activeColumns.length === 0) return;
     const catField =
-      report.columns.find((c) => c.type !== 'number')?.name ?? report.columns[0].name;
-    const valCol = report.columns.find((c) => c.type === 'number');
-    const valField = valCol?.name ?? report.columns[0].name;
+      activeColumns.find((c) => c.type !== 'number')?.name ?? activeColumns[0].name;
+    const valCol = activeColumns.find((c) => c.type === 'number');
+    const valField = valCol?.name ?? activeColumns[0].name;
     const agg = valCol ? 'sum' : 'count';
 
     const titleMap: Record<VisualType, string> = {
@@ -384,7 +598,7 @@ export default function App() {
       colorPalette: type === 'pie' ? 'classic' : 'blue',
       donut: type === 'pie',
       sortMode:
-        report.columns.find((c) => c.name === catField)?.type === 'date'
+        activeColumns.find((c) => c.name === catField)?.type === 'date'
           ? 'label-asc'
           : 'value-desc',
       colSpan: type === 'kpi' ? 3 : type === 'slicer' ? 4 : 6,
@@ -442,29 +656,117 @@ export default function App() {
     if (selectedVisualId === visualId) setSelectedVisualId(null);
   };
 
-  const handleDropOnCard = (targetVisualId: string) => {
-    if (!draggedVisualId || draggedVisualId === targetVisualId) {
-      setDraggedVisualId(null);
-      setDragOverVisualId(null);
-      return;
-    }
+  const handleDuplicateVisual = (visualId: string) => {
+    const source = activePage.visuals.find((v) => v.id === visualId);
+    if (!source) return;
+
+    const cloned = JSON.parse(JSON.stringify(source)) as VisualConfig;
+    const newId = `vis_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const duplicated: VisualConfig = {
+      ...cloned,
+      id: newId,
+      title: `${source.title} (Copy)`,
+      colStart: undefined,
+    };
 
     setReport((prev) => ({
       ...prev,
       pages: prev.pages.map((p) => {
         if (p.id !== activePage.id) return p;
-        const list = [...p.visuals];
+        const idx = p.visuals.findIndex((v) => v.id === visualId);
+        const nextVisuals = [...p.visuals];
+        if (idx === -1) {
+          nextVisuals.push(duplicated);
+        } else {
+          nextVisuals.splice(idx + 1, 0, duplicated);
+        }
+        return { ...p, visuals: nextVisuals };
+      }),
+    }));
+    setSelectedVisualId(newId);
+  };
+
+  const clearDragState = () => {
+    setDraggedVisualId(null);
+    setDragOverVisualId(null);
+    setDragGrabOffsetX(0);
+    setDragSnapColStart(null);
+  };
+
+  const computeSnappedColForPointer = (clientX: number, colSpan: number): number => {
+    const gridLeft = canvasGridRef.current?.getBoundingClientRect().left ?? 0;
+    return calculateSnappedColumn(clientX - dragGrabOffsetX, gridLeft, gridWidth, colSpan);
+  };
+
+  const handleDragStartCard = (visualId: string, grabOffsetX: number) => {
+    setDraggedVisualId(visualId);
+    setDragGrabOffsetX(grabOffsetX);
+    const vis = activePage.visuals.find((v) => v.id === visualId);
+    if (vis) {
+      setDragSnapColStart(vis.colStart ?? 1);
+    }
+  };
+
+  const handleGridDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!draggedVisual) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    const nextCol = computeSnappedColForPointer(e.clientX, draggedVisual.colSpan);
+    if (nextCol !== dragSnapColStart) {
+      setDragSnapColStart(nextCol);
+    }
+  };
+
+  const handleDropOnCard = (targetVisualId: string, clientX: number) => {
+    if (!draggedVisualId) {
+      clearDragState();
+      return;
+    }
+
+    const activeDragVisual = activePage.visuals.find((v) => v.id === draggedVisualId);
+    if (!activeDragVisual) {
+      clearDragState();
+      return;
+    }
+
+    const snappedCol = computeSnappedColForPointer(clientX, activeDragVisual.colSpan);
+
+    setReport((prev) => ({
+      ...prev,
+      pages: prev.pages.map((p) => {
+        if (p.id !== activePage.id) return p;
+        const list = p.visuals.map((v) =>
+          v.id === draggedVisualId ? { ...v, colStart: snappedCol } : v
+        );
+        if (draggedVisualId === targetVisualId) {
+          return { ...p, visuals: list };
+        }
         const fromIdx = list.findIndex((v) => v.id === draggedVisualId);
         const toIdx = list.findIndex((v) => v.id === targetVisualId);
-        if (fromIdx === -1 || toIdx === -1) return p;
+        if (fromIdx === -1 || toIdx === -1) return { ...p, visuals: list };
         const [moved] = list.splice(fromIdx, 1);
         list.splice(toIdx, 0, moved);
         return { ...p, visuals: list };
       }),
     }));
 
-    setDraggedVisualId(null);
-    setDragOverVisualId(null);
+    clearDragState();
+  };
+
+  const handleDropOnGrid = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!draggedVisualId) {
+      clearDragState();
+      return;
+    }
+    e.preventDefault();
+    const activeDragVisual = activePage.visuals.find((v) => v.id === draggedVisualId);
+    if (!activeDragVisual) {
+      clearDragState();
+      return;
+    }
+    const snappedCol = computeSnappedColForPointer(e.clientX, activeDragVisual.colSpan);
+    handleUpdateVisual(draggedVisualId, { colStart: snappedCol });
+    clearDragState();
   };
 
   // Cross-filtering
@@ -484,6 +786,8 @@ export default function App() {
           {
             id: `flt_${sourceVisualId}`,
             sourceVisualId,
+            pageId: activePage.id,
+            isGlobal: false,
             field,
             granularity,
             values: [key],
@@ -502,7 +806,13 @@ export default function App() {
         } else {
           nextFilters = prev.filters.map((f) =>
             f.sourceVisualId === sourceVisualId
-              ? { ...f, field, granularity, values: updatedValues }
+              ? {
+                  ...f,
+                  pageId: f.pageId ?? activePage.id,
+                  field,
+                  granularity,
+                  values: updatedValues,
+                }
               : f
           );
         }
@@ -530,19 +840,60 @@ export default function App() {
     }));
   };
 
+  const handleToggleFilterGlobal = (filterId: string) => {
+    setReport((prev) => ({
+      ...prev,
+      filters: prev.filters.map((f) =>
+        f.id === filterId
+          ? { ...f, isGlobal: !f.isGlobal, pageId: f.pageId ?? activePage.id }
+          : f
+      ),
+    }));
+  };
+
+  const handleToggleAllGlobal = (isGlobal: boolean) => {
+    setReport((prev) => ({
+      ...prev,
+      filters: prev.filters.map((f) =>
+        f.isGlobal || !f.pageId || f.pageId === activePage.id
+          ? { ...f, isGlobal, pageId: f.pageId ?? activePage.id }
+          : f
+      ),
+    }));
+  };
+
   const handleClearAllFilters = () => {
-    setReport((prev) => ({ ...prev, filters: [] }));
+    setReport((prev) => ({
+      ...prev,
+      filters: prev.filters.filter(
+        (f) => !(f.isGlobal || !f.pageId || f.pageId === activePage.id)
+      ),
+    }));
   };
 
   // Page management
   const handleAddPage = () => {
     const newId = `page_${Date.now()}`;
     const nextNum = report.pages.length + 1;
-    setReport((prev) => ({
-      ...prev,
-      pages: [...prev.pages, { id: newId, name: `Page ${nextNum}`, visuals: [] }],
-      activePageId: newId,
-    }));
+    setReport((prev) => {
+      const current = prev.pages.find((p) => p.id === prev.activePageId);
+      const inheritedDataset =
+        current?.columns && current?.rows
+          ? {
+              datasetName: current.datasetName,
+              columns: current.columns,
+              rows: current.rows,
+            }
+          : {};
+      return {
+        ...prev,
+        pages: [
+          ...prev.pages,
+          { id: newId, name: `Page ${nextNum}`, visuals: [], ...inheritedDataset },
+        ],
+        activePageId: newId,
+      };
+    });
     setSelectedVisualId(null);
   };
 
@@ -559,12 +910,19 @@ export default function App() {
       const nextPages = prev.pages.filter((p) => p.id !== pageId);
       const nextActive =
         prev.activePageId === pageId ? nextPages[0].id : prev.activePageId;
-      return { ...prev, pages: nextPages, activePageId: nextActive };
+      const nextFilters = prev.filters.filter((f) => f.isGlobal || f.pageId !== pageId);
+      return { ...prev, pages: nextPages, activePageId: nextActive, filters: nextFilters };
     });
     setSelectedVisualId(null);
   };
 
   // Exports & JSON import
+  const handleExportCsv = () => {
+    if (!hasData || filteredRowsList.length === 0) return;
+    setErrorMessage(null);
+    exportFilteredCsv(activeColumns, filteredRowsList, activeDatasetName);
+  };
+
   const handleExportPng = async () => {
     if (!canvasGridRef.current) return;
     setErrorMessage(null);
@@ -605,13 +963,40 @@ export default function App() {
     }
   };
 
+  const handleRunTrendAnalysis = async () => {
+    setTrendDrawerOpen(true);
+    if (!hasData || filteredRowsList.length === 0) {
+      setTrendError(null);
+      return;
+    }
+
+    setTrendLoading(true);
+    setTrendError(null);
+    const sig = currentSliceSignature;
+    try {
+      const analysis = await runGeminiTrendAnalysis({
+        datasetName: activeDatasetName,
+        columns: activeColumns,
+        filteredRows: filteredRowsList,
+        totalRowCount: activeRows.length,
+        filters: activePageFilters,
+        seasonalityDetection: seasonalityDetectionEnabled,
+      });
+      setTrendResult(analysis);
+      setLastAnalyzedSignature(sig);
+    } catch (err) {
+      setTrendError(
+        err instanceof Error ? err.message : 'Could not complete Gemini trend analysis.'
+      );
+    } finally {
+      setTrendLoading(false);
+    }
+  };
+
   return (
     <div
       className="flex h-screen flex-col overflow-hidden bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100"
-      onDragEnd={() => {
-        setDraggedVisualId(null);
-        setDragOverVisualId(null);
-      }}
+      onDragEnd={clearDragState}
     >
       {/* Hidden file inputs */}
       <input
@@ -622,6 +1007,17 @@ export default function App() {
         onChange={(e) => {
           const file = e.target.files?.[0];
           if (file) handleFileUpload(file);
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={appendFileInputRef}
+        type="file"
+        accept=".csv,.tsv,.txt,.xlsx,.xls"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) handleImportDatasetFile(file);
           e.target.value = '';
         }}
       />
@@ -641,12 +1037,15 @@ export default function App() {
         activeTab={activeTab}
         onTabChange={setActiveTab}
         hasData={hasData}
+        hasFilteredRows={filteredRowCount > 0}
         isDark={isDark}
         isExporting={isExporting}
         onToggleTheme={() => setIsDark((d) => !d)}
         onUploadDataClick={() => dataFileInputRef.current?.click()}
+        onImportCsvExcelClick={() => appendFileInputRef.current?.click()}
         onLoadSampleClick={handleLoadSample}
         onAddVisualClick={() => setAddModalConfig({ open: true })}
+        onExportCsv={handleExportCsv}
         onExportPng={handleExportPng}
         onExportPdf={handleExportPdf}
         onExportJson={() => exportReportJson(report)}
@@ -676,9 +1075,9 @@ export default function App() {
       {/* Main 3-pane workspace */}
       <div className="flex min-h-0 flex-1 flex-col md:flex-row">
         <FieldsPanel
-          datasetName={report.datasetName}
-          columns={report.columns}
-          rowCount={report.rows.length}
+          datasetName={activeDatasetName}
+          columns={activeColumns}
+          rowCount={activeRows.length}
           onQuickAddField={handleQuickAddField}
           onUploadClick={() => dataFileInputRef.current?.click()}
           onLoadSample={handleLoadSample}
@@ -686,9 +1085,9 @@ export default function App() {
 
         {activeTab === 'data' ? (
           <DataTab
-            datasetName={report.datasetName}
-            columns={report.columns}
-            rows={report.rows}
+            datasetName={activeDatasetName}
+            columns={activeColumns}
+            rows={activeRows}
             onRenameColumn={handleRenameColumn}
             onChangeColumnType={handleChangeColumnType}
             onRemoveColumn={handleRemoveColumn}
@@ -698,11 +1097,11 @@ export default function App() {
           />
         ) : activeTab === 'insights' ? (
           <InsightsTab
-            datasetName={report.datasetName}
-            columns={report.columns}
+            datasetName={activeDatasetName}
+            columns={activeColumns}
             rows={filteredRowsList}
-            totalRowsCount={report.rows.length}
-            isFiltered={report.filters.length > 0}
+            totalRowsCount={activeRows.length}
+            isFiltered={activePageFilters.length > 0}
             onAddVisualFromInsight={handleAddVisual}
             onUploadClick={() => dataFileInputRef.current?.click()}
             onLoadSample={handleLoadSample}
@@ -711,12 +1110,15 @@ export default function App() {
           <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
             {hasData && (
               <FilterBar
-                filters={report.filters}
-                columns={report.columns}
-                totalRows={report.rows.length}
+                filters={activePageFilters}
+                columns={activeColumns}
+                totalRows={activeRows.length}
                 filteredRowsCount={filteredRowCount}
                 onRemoveFilterValue={handleRemoveFilterValue}
+                onToggleFilterGlobal={handleToggleFilterGlobal}
+                onToggleAllGlobal={handleToggleAllGlobal}
                 onClearAll={handleClearAllFilters}
+                onRunTrendAnalysis={handleRunTrendAnalysis}
               />
             )}
 
@@ -782,15 +1184,48 @@ export default function App() {
                 ) : (
                   <div
                     ref={canvasGridRef}
-                    className="grid grid-cols-12 gap-4 rounded-xl p-1"
+                    onDragOver={handleGridDragOver}
+                    onDrop={handleDropOnGrid}
+                    className="relative grid grid-flow-dense grid-cols-12 gap-4 rounded-xl p-1"
                   >
-                    {activePage.visuals.map((visual) => (
+                    {draggedVisual && dragSnapColStart !== null && (
+                      <>
+                        <div
+                          aria-hidden="true"
+                          className="pointer-events-none absolute inset-0 z-10 hidden grid-cols-12 gap-4 p-1 lg:grid"
+                        >
+                          {Array.from({ length: GRID_COLUMNS }, (_, idx) => (
+                            <div
+                              key={idx}
+                              className="h-full rounded-lg border border-dashed border-slate-300/70 bg-slate-200/15 dark:border-slate-700/70 dark:bg-slate-800/20"
+                            />
+                          ))}
+                        </div>
+                        <div
+                          aria-hidden="true"
+                          className="pointer-events-none absolute inset-0 z-20 hidden grid-cols-12 gap-4 p-1 lg:grid"
+                        >
+                          <div
+                            className="flex h-full items-start justify-center rounded-xl border-2 border-dashed border-blue-500 bg-blue-500/10 pt-2 transition-all duration-75 dark:border-blue-400 dark:bg-blue-400/10"
+                            style={{
+                              gridColumn: `${dragSnapColStart} / span ${draggedVisual.colSpan}`,
+                            }}
+                          >
+                            <span className="rounded bg-blue-600 px-2 py-0.5 font-mono text-[11px] font-medium text-white shadow-xs tabular-nums dark:bg-blue-500">
+                              Col {dragSnapColStart} · {draggedVisual.colSpan} cols
+                            </span>
+                          </div>
+                        </div>
+                      </>
+                    )}
+                    {activePage.visuals.map((visual, index) => (
                       <VisualCard
-                        key={visual.id}
+                        key={`${activePage.id}-${visual.id}`}
                         visual={visual}
-                        columns={report.columns}
-                        rows={report.rows}
-                        filters={report.filters}
+                        columns={activeColumns}
+                        rows={activeRows}
+                        filters={activePageFilters}
+                        slicerVisualIds={slicerVisualIds}
                         isSelected={selectedVisualId === visual.id}
                         isDark={isDark}
                         gridContainerWidth={gridWidth}
@@ -799,13 +1234,15 @@ export default function App() {
                         onRemove={handleRemoveVisual}
                         onToggleFilter={handleToggleFilter}
                         onClearVisualFilter={handleClearVisualFilter}
-                        onDragStartCard={setDraggedVisualId}
+                        onDragStartCard={handleDragStartCard}
                         onDropOnCard={handleDropOnCard}
                         isDragTarget={
                           dragOverVisualId === visual.id &&
                           draggedVisualId !== null &&
                           draggedVisualId !== visual.id
                         }
+                        isBeingDragged={draggedVisualId === visual.id}
+                        entranceDelayMs={Math.min(index, 5) * 25}
                         onDragEnterCard={setDragOverVisualId}
                       />
                     ))}
@@ -815,9 +1252,10 @@ export default function App() {
 
               <SettingsPanel
                 selectedVisual={selectedVisual}
-                columns={report.columns}
+                columns={activeColumns}
                 onUpdateVisual={handleUpdateVisual}
                 onQuickCreateVisual={handleQuickCreateVisual}
+                onDuplicateVisual={handleDuplicateVisual}
               />
             </div>
 
@@ -840,7 +1278,7 @@ export default function App() {
 
       {addModalConfig.open && hasData && (
         <AddVisualModal
-          columns={report.columns}
+          columns={activeColumns}
           initialType={addModalConfig.initialType}
           initialCategoryField={addModalConfig.initialCategoryField}
           initialValueField={addModalConfig.initialValueField}
@@ -848,6 +1286,21 @@ export default function App() {
           onAdd={handleAddVisual}
         />
       )}
+
+      <TrendInsightsDrawer
+        isOpen={trendDrawerOpen}
+        datasetName={activeDatasetName}
+        filteredRowCount={filteredRowCount}
+        totalRowCount={activeRows.length}
+        filters={activePageFilters}
+        seasonalityDetection={seasonalityDetectionEnabled}
+        isLoading={trendLoading}
+        error={trendError}
+        result={trendResult}
+        isStale={isTrendStale}
+        onClose={() => setTrendDrawerOpen(false)}
+        onRunAnalysis={handleRunTrendAnalysis}
+      />
     </div>
   );
 }

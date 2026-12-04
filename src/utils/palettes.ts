@@ -31,6 +31,12 @@ export const COLOR_PALETTES: ColorPaletteOption[] = [
     colors: ['#4f46e5', '#6366f1', '#2563eb', '#0ea5e9', '#ec4899', '#10b981'],
   },
   {
+    id: 'orange',
+    label: 'Sunset orange',
+    primary: '#ea580c',
+    colors: ['#ea580c', '#f97316', '#f59e0b', '#2563eb', '#059669', '#e11d48'],
+  },
+  {
     id: 'rose',
     label: 'Crimson rose',
     primary: '#e11d48',

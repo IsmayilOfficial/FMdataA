@@ -1,6 +1,6 @@
 import { toPng } from 'html-to-image';
 import { jsPDF } from 'jspdf';
-import { ReportDocument } from '../types/bi';
+import { ColumnSchema, DataRow, ReportDocument } from '../types/bi';
 
 function sanitizeFileSlug(name: string): string {
   return (
@@ -18,6 +18,35 @@ function downloadDataUrl(dataUrl: string, filename: string) {
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
+}
+
+function escapeCsvCell(value: unknown): string {
+  if (value === null || value === undefined) return '';
+  const str = String(value);
+  if (/[",\r\n]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+export function exportFilteredCsv(
+  columns: ColumnSchema[],
+  rows: DataRow[],
+  datasetName: string
+) {
+  const headers = columns.map((col) => col.name);
+  const lines: string[] = [headers.map((h) => escapeCsvCell(h)).join(',')];
+
+  for (const row of rows) {
+    const line = headers.map((header) => escapeCsvCell(row[header])).join(',');
+    lines.push(line);
+  }
+
+  const csvContent = `\uFEFF${lines.join('\r\n')}`;
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  downloadDataUrl(url, `${sanitizeFileSlug(datasetName)}-filtered.csv`);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export function exportReportJson(report: ReportDocument) {
