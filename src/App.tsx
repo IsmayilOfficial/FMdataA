@@ -1,81 +1,93 @@
-import { AlertCircle, BarChart3, FileSpreadsheet, Plus, Upload, X } from 'lucide-react';
+import { AlertCircle, BarChart3, FileSpreadsheet, Lock, Plus, Upload, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AddVisualModal } from './components/AddVisualModal';
+import { AskDataBar } from './components/AskDataBar';
+import { DataPreviewModal } from './components/DataPreviewModal';
 import { DataTab } from './components/DataTab';
 import { FieldsPanel } from './components/FieldsPanel';
 import { FilterBar } from './components/FilterBar';
 import { InsightsTab } from './components/InsightsTab';
+import { ModelPageEntry, ModelTab } from './components/ModelTab';
 import { PageTabs } from './components/PageTabs';
 import { SettingsPanel } from './components/SettingsPanel';
-import { TopToolbar } from './components/TopToolbar';
+import { SnapshotsDrawer } from './components/SnapshotsDrawer';
+import {
+  MAX_ZOOM_LEVEL,
+  MIN_ZOOM_LEVEL,
+  SaveStatus,
+  TopToolbar,
+} from './components/TopToolbar';
 import { TrendInsightsDrawer } from './components/TrendInsightsDrawer';
 import { VisualCard } from './components/VisualCard';
+import { WorkspaceCloudModal } from './components/WorkspaceCloudModal';
 import {
   ActiveFilter,
+  CalculatedColumnDef,
+  CleaningStep,
+  ColumnNumberFormat,
   ColumnSchema,
   ColumnType,
+  DataRow,
+  DatasetRelationship,
   DateGranularity,
+  FilterSnapshotBookmark,
+  JoinType,
+  MeasureDef,
+  ParseProgress,
+  RelativeDatePreset,
   ReportDocument,
   ReportPage,
+  SnapshotCadence,
   VisualConfig,
   VisualType,
+  isNumericColumnType,
 } from './types/bi';
-import { filterRows } from './utils/aggregator';
-import { parseUploadedFile } from './utils/dataParser';
+import { RechartsThemeProvider } from './context/RechartsThemeContext';
+import { computeKpiValue, filterRows, formatMetricValue } from './utils/aggregator';
+import { AuthUser, fetchSharedReport, logoutSession } from './utils/cloudApiClient';
+import { dataEngineClient } from './utils/dataEngineClient';
+import {
+  executeDatasetJoin,
+  materializeCalculatedColumns,
+  replayCleaningPipeline,
+} from './utils/dataModeling';
 import {
   exportCanvasPdf,
   exportCanvasPng,
   exportFilteredCsv,
+  exportFilteredXlsx,
   exportReportJson,
+  exportReportPptx,
   importReportJson,
 } from './utils/exporters';
-import { GRID_COLUMNS, calculateSnappedColumn } from './utils/gridSnapping';
+import { GRID_COLUMNS, autoLayoutVisuals, calculateSnappedColumn } from './utils/gridSnapping';
+import { GlobalColorSchemeId, isGlobalColorSchemeId } from './utils/palettes';
 import { getSampleDataset } from './utils/sampleData';
 import {
+  EMPTY_REPORT,
+  loadReportFromStorage,
+  saveReportToStorage,
+} from './utils/storage';
+import { buildDefaultVisualLayoutForType } from './utils/askDataSchema';
+import {
   GeminiTrendAnalysisResult,
+  askDataForVisual,
   runGeminiTrendAnalysis,
 } from './utils/trendAnalysisClient';
+import {
+  EMPTY_UNDO_HISTORY,
+  UndoHistoryState,
+  captureUndoSnapshot,
+  pushUndoSnapshot,
+  redoSnapshot,
+  restoreUndoSnapshot,
+  undoSnapshot,
+} from './utils/undoHistory';
 
-const REPORT_STORAGE_KEY = 'mini_bi_report_v1';
 const THEME_STORAGE_KEY = 'mini_bi_theme_v1';
-
-const EMPTY_REPORT: ReportDocument = {
-  version: 1,
-  datasetName: '',
-  columns: [],
-  rows: [],
-  pages: [{ id: 'page_1', name: 'Page 1', visuals: [] }],
-  activePageId: 'page_1',
-  filters: [],
-};
-
-function loadInitialReport(): ReportDocument {
-  try {
-    const raw = localStorage.getItem(REPORT_STORAGE_KEY);
-    if (!raw) return EMPTY_REPORT;
-    const parsed = JSON.parse(raw) as Partial<ReportDocument>;
-    if (
-      parsed &&
-      Array.isArray(parsed.columns) &&
-      Array.isArray(parsed.rows) &&
-      Array.isArray(parsed.pages) &&
-      parsed.pages.length > 0
-    ) {
-      return {
-        version: 1,
-        datasetName: parsed.datasetName ?? 'Saved dataset',
-        columns: parsed.columns,
-        rows: parsed.rows,
-        pages: parsed.pages,
-        activePageId: parsed.activePageId ?? parsed.pages[0].id,
-        filters: Array.isArray(parsed.filters) ? parsed.filters : [],
-      };
-    }
-  } catch {
-    // Ignore malformed storage
-  }
-  return EMPTY_REPORT;
-}
+const PALETTE_STORAGE_KEY = 'mini_bi_palette_v1';
+const ZOOM_STORAGE_KEY = 'mini_bi_zoom_v1';
+const WORKER_FILTER_THRESHOLD = 5_000;
 
 function loadInitialTheme(): boolean {
   try {
@@ -88,12 +100,50 @@ function loadInitialTheme(): boolean {
   return false;
 }
 
+function loadInitialColorScheme(): GlobalColorSchemeId {
+  try {
+    const saved = localStorage.getItem(PALETTE_STORAGE_KEY);
+    if (saved && isGlobalColorSchemeId(saved)) {
+      return saved;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return 'modern';
+}
+
+function clampZoomLevel(value: number): number {
+  if (!Number.isFinite(value)) return 100;
+  return Math.max(MIN_ZOOM_LEVEL, Math.min(MAX_ZOOM_LEVEL, Math.round(value / 5) * 5));
+}
+
+function loadInitialZoomLevel(): number {
+  try {
+    const raw = localStorage.getItem(ZOOM_STORAGE_KEY);
+    if (raw !== null) {
+      return clampZoomLevel(Number(raw));
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return 100;
+}
+
 export default function App() {
-  const [report, setReport] = useState<ReportDocument>(loadInitialReport);
+  const [report, setReport] = useState<ReportDocument>(EMPTY_REPORT);
+  const [hasHydrated, setHasHydrated] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<SaveStatus>('idle');
+  const [undoHistory, setUndoHistory] = useState<UndoHistoryState>(EMPTY_UNDO_HISTORY);
   const [isDark, setIsDark] = useState<boolean>(loadInitialTheme);
-  const [activeTab, setActiveTab] = useState<'report' | 'data' | 'insights'>('report');
+  const [colorSchemeId, setColorSchemeId] = useState<GlobalColorSchemeId>(loadInitialColorScheme);
+  const [zoomLevel, setZoomLevel] = useState<number>(loadInitialZoomLevel);
+  const [activeTab, setActiveTab] = useState<'report' | 'data' | 'model' | 'insights'>('report');
   const [selectedVisualId, setSelectedVisualId] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [importState, setImportState] = useState<{
+    fileName: string;
+    progress: ParseProgress;
+  } | null>(null);
   const [isExporting, setIsExporting] = useState(false);
 
   const [addModalConfig, setAddModalConfig] = useState<{
@@ -102,23 +152,52 @@ export default function App() {
     initialCategoryField?: string;
     initialValueField?: string;
   }>({ open: false });
+  const [dataPreviewOpen, setDataPreviewOpen] = useState(false);
 
   const [draggedVisualId, setDraggedVisualId] = useState<string | null>(null);
   const [dragOverVisualId, setDragOverVisualId] = useState<string | null>(null);
   const [dragGrabOffsetX, setDragGrabOffsetX] = useState(0);
   const [dragSnapColStart, setDragSnapColStart] = useState<number | null>(null);
   const [gridWidth, setGridWidth] = useState(960);
+  const [gridHeight, setGridHeight] = useState(0);
 
   const [trendDrawerOpen, setTrendDrawerOpen] = useState(false);
   const [trendLoading, setTrendLoading] = useState(false);
   const [trendError, setTrendError] = useState<string | null>(null);
   const [trendResult, setTrendResult] = useState<GeminiTrendAnalysisResult | null>(null);
   const [lastAnalyzedSignature, setLastAnalyzedSignature] = useState<string>('');
+  const [askDataLoading, setAskDataLoading] = useState(false);
+  const [askDataError, setAskDataError] = useState<string | null>(null);
+  const [askDataExplanation, setAskDataExplanation] = useState<string | null>(null);
+
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const [cloudReportId, setCloudReportId] = useState<string | null>(null);
+  const [workspaceModalOpen, setWorkspaceModalOpen] = useState(false);
+  const [snapshotsDrawerOpen, setSnapshotsDrawerOpen] = useState(false);
+  const [sharedView, setSharedView] = useState<{
+    token: string;
+    title: string;
+    label: string;
+  } | null>(null);
+  const isReadOnly = Boolean(sharedView);
 
   const dataFileInputRef = useRef<HTMLInputElement>(null);
   const appendFileInputRef = useRef<HTMLInputElement>(null);
   const jsonFileInputRef = useRef<HTMLInputElement>(null);
   const canvasGridRef = useRef<HTMLDivElement>(null);
+  const userMutatedBeforeHydrationRef = useRef(false);
+  const lastHydratedReportRef = useRef<ReportDocument | null>(null);
+  const saveSeqRef = useRef(0);
+  const reportRef = useRef<ReportDocument>(report);
+  reportRef.current = report;
+  const selectedVisualIdRef = useRef<string | null>(selectedVisualId);
+  selectedVisualIdRef.current = selectedVisualId;
+  const undoHistoryRef = useRef<UndoHistoryState>(undoHistory);
+  undoHistoryRef.current = undoHistory;
+  const isReadOnlyRef = useRef<boolean>(isReadOnly);
+  isReadOnlyRef.current = isReadOnly;
+  const [workerFilteredRows, setWorkerFilteredRows] = useState<DataRow[] | null>(null);
 
   // Sync dark mode class on <html>
   useEffect(() => {
@@ -130,14 +209,119 @@ export default function App() {
     }
   }, [isDark]);
 
-  // Persist entire report to localStorage
+  // Persist global color palette scheme
   useEffect(() => {
     try {
-      localStorage.setItem(REPORT_STORAGE_KEY, JSON.stringify(report));
+      localStorage.setItem(PALETTE_STORAGE_KEY, colorSchemeId);
     } catch {
-      // Ignore quota exceeded on huge datasets
+      // Ignore storage write errors
     }
-  }, [report]);
+  }, [colorSchemeId]);
+
+  // Persist dashboard zoom level
+  useEffect(() => {
+    try {
+      localStorage.setItem(ZOOM_STORAGE_KEY, String(zoomLevel));
+    } catch {
+      // Ignore storage write errors
+    }
+  }, [zoomLevel]);
+
+  // One-time load: check ?share=<token> first, otherwise load from IndexedDB
+  useEffect(() => {
+    let cancelled = false;
+    const shareToken = new URLSearchParams(window.location.search).get('share')?.trim();
+
+    if (shareToken) {
+      fetchSharedReport(shareToken)
+        .then((loaded) => {
+          if (cancelled) return;
+          lastHydratedReportRef.current = loaded.document;
+          setSharedView({
+            token: shareToken,
+            title: loaded.title,
+            label: loaded.label,
+          });
+          setReport(loaded.document);
+          setSaveStatus('idle');
+          setActiveTab('report');
+          setHasHydrated(true);
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          setErrorMessage(
+            err instanceof Error
+              ? err.message
+              : 'This shared report link is invalid, revoked, or expired.'
+          );
+          loadReportFromStorage()
+            .then((localDoc) => {
+              if (!cancelled) {
+                lastHydratedReportRef.current = localDoc;
+                setReport(localDoc);
+                setSaveStatus('saved');
+                setHasHydrated(true);
+              }
+            })
+            .catch(() => {
+              if (!cancelled) setHasHydrated(true);
+            });
+        });
+
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    loadReportFromStorage()
+      .then((loaded) => {
+        if (!cancelled) {
+          if (!userMutatedBeforeHydrationRef.current) {
+            lastHydratedReportRef.current = loaded;
+            setReport(loaded);
+            setSaveStatus('saved');
+          }
+          setHasHydrated(true);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setHasHydrated(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Persist entire report to IndexedDB after initial hydration (disabled in read-only shared view)
+  useEffect(() => {
+    if (!hasHydrated || isReadOnly) return;
+    if (lastHydratedReportRef.current === report) {
+      return;
+    }
+    lastHydratedReportRef.current = null;
+    setSaveStatus('saving');
+
+    let cancelled = false;
+    const seq = ++saveSeqRef.current;
+    const timer = window.setTimeout(() => {
+      saveReportToStorage(report)
+        .then(() => {
+          if (!cancelled && seq === saveSeqRef.current) {
+            setSaveStatus('saved');
+          }
+        })
+        .catch(() => {
+          // Ignore IndexedDB quota or private-mode errors
+          if (!cancelled && seq === saveSeqRef.current) {
+            setSaveStatus('idle');
+          }
+        });
+    }, 250);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [report, hasHydrated, isReadOnly]);
 
   const activePage: ReportPage = useMemo(() => {
     return (
@@ -146,24 +330,73 @@ export default function App() {
     );
   }, [report.pages, report.activePageId]);
 
+  const isActivePageOwnDataset = Boolean(activePage.columns && activePage.rows);
+  const activeDatasetKey = isActivePageOwnDataset ? `page_${activePage.id}` : 'root';
   const activeDatasetName = activePage.datasetName ?? report.datasetName;
   const activeColumns = activePage.columns ?? report.columns;
   const activeRows = activePage.rows ?? report.rows;
+  const activeCleaningSteps = isActivePageOwnDataset
+    ? (activePage.cleaningSteps ?? [])
+    : (report.cleaningSteps ?? []);
+  const activeCalculatedColumns = isActivePageOwnDataset
+    ? (activePage.calculatedColumns ?? [])
+    : (report.calculatedColumns ?? []);
+  const activeMeasures = isActivePageOwnDataset
+    ? (activePage.measures ?? [])
+    : (report.measures ?? []);
+  const activeRelationships = report.relationships ?? [];
 
-  // Track grid container width for responsive drag-to-resize column snapping
+  const modelDatasets: ModelPageEntry[] = useMemo(() => {
+    return report.pages
+      .map((p) => {
+        const hasOwn = Boolean(p.columns && p.rows);
+        const cols = hasOwn ? p.columns! : report.columns;
+        const rws = hasOwn ? p.rows! : report.rows;
+        return {
+          pageId: p.id,
+          pageName: p.name,
+          datasetName: hasOwn ? (p.datasetName ?? p.name) : report.datasetName,
+          columns: cols,
+          rows: rws,
+          calculatedColumns: hasOwn
+            ? (p.calculatedColumns ?? [])
+            : (report.calculatedColumns ?? []),
+          measures: hasOwn ? (p.measures ?? []) : (report.measures ?? []),
+        };
+      })
+      .filter((entry) => entry.columns.length > 0);
+  }, [report]);
+
+  // Keep the Web Worker dataset cache in sync with the active dataset
+  useEffect(() => {
+    if (activeColumns.length === 0 && activeRows.length === 0) return;
+    dataEngineClient.syncDataset(activeDatasetKey, activeColumns, activeRows).catch(() => {
+      // Worker fallback handled cleanly on demand
+    });
+  }, [activeDatasetKey, activeColumns, activeRows]);
+
+  // Track grid container dimensions for column snapping & zoom height compensation
   useEffect(() => {
     const el = canvasGridRef.current;
     if (!el) return;
+    const syncDimensions = () => {
+      if (el.offsetWidth > 0) setGridWidth(el.offsetWidth);
+      if (el.offsetHeight > 0) setGridHeight(el.offsetHeight);
+    };
+    syncDimensions();
     const observer = new ResizeObserver((entries) => {
       for (const entry of entries) {
         if (entry.contentRect.width > 0) {
           setGridWidth(entry.contentRect.width);
         }
+        if (el.offsetHeight > 0) {
+          setGridHeight(el.offsetHeight);
+        }
       }
     });
     observer.observe(el);
     return () => observer.disconnect();
-  }, [activeTab, activeColumns.length, activePage.id]);
+  }, [activeTab, activeColumns.length, activePage.id, activePage.visuals.length, zoomLevel]);
 
   const selectedVisual = useMemo(
     () => activePage.visuals.find((v) => v.id === selectedVisualId) ?? null,
@@ -175,29 +408,103 @@ export default function App() {
     [activePage.visuals, draggedVisualId]
   );
 
-  const activePageFilters = useMemo(
-    () =>
-      report.filters.filter(
-        (f) => f.isGlobal || !f.pageId || f.pageId === activePage.id
-      ),
-    [report.filters, activePage.id]
-  );
+  const activePageFilters = useMemo(() => {
+    const colNameSet = new Set(activeColumns.map((c) => c.name));
+    const result: ActiveFilter[] = [];
+    const seen = new Set<string>();
 
-  const filteredRowsList = useMemo(
-    () => filterRows(activeRows, activeColumns, activePageFilters),
-    [activeRows, activeColumns, activePageFilters]
-  );
+    for (const f of report.filters) {
+      if (f.isGlobal || !f.pageId || f.pageId === activePage.id) {
+        if (colNameSet.has(f.field)) {
+          result.push(f);
+          seen.add(`${f.sourceVisualId}:${f.field}`);
+        }
+      }
+
+      if (f.isGlobal && f.pageId && f.pageId !== activePage.id) {
+        for (const rel of activeRelationships) {
+          let mappedField: string | null = null;
+          if (rel.fromPageId === f.pageId && rel.toPageId === activePage.id && rel.fromColumn === f.field) {
+            mappedField = rel.toColumn;
+          } else if (
+            rel.toPageId === f.pageId &&
+            rel.fromPageId === activePage.id &&
+            rel.toColumn === f.field
+          ) {
+            mappedField = rel.fromColumn;
+          }
+          if (mappedField && colNameSet.has(mappedField)) {
+            const key = `${f.sourceVisualId}:${mappedField}`;
+            if (!seen.has(key)) {
+              seen.add(key);
+              result.push({
+                ...f,
+                id: `${f.id}__rel_${rel.id}`,
+                field: mappedField,
+              });
+            }
+          }
+        }
+      }
+    }
+
+    return result;
+  }, [report.filters, activePage.id, activeColumns, activeRelationships]);
+
+  const shouldUseWorkerFilter =
+    activePageFilters.length > 0 && activeRows.length >= WORKER_FILTER_THRESHOLD;
+
+  const syncFilteredRowsList = useMemo(() => {
+    if (shouldUseWorkerFilter) return null;
+    return filterRows(activeRows, activeColumns, activePageFilters);
+  }, [shouldUseWorkerFilter, activeRows, activeColumns, activePageFilters]);
+
+  useEffect(() => {
+    if (!shouldUseWorkerFilter) {
+      setWorkerFilteredRows(null);
+      return;
+    }
+
+    let cancelled = false;
+    dataEngineClient
+      .filterDataset(activeDatasetKey, activeColumns, activeRows, activePageFilters, true)
+      .then((res) => {
+        if (!cancelled && res.rows) {
+          setWorkerFilteredRows(res.rows);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setWorkerFilteredRows(filterRows(activeRows, activeColumns, activePageFilters));
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [shouldUseWorkerFilter, activeDatasetKey, activeColumns, activeRows, activePageFilters]);
+
+  const filteredRowsList = shouldUseWorkerFilter
+    ? (workerFilteredRows ?? activeRows)
+    : (syncFilteredRowsList ?? activeRows);
 
   const filteredRowCount = filteredRowsList.length;
 
   const hasData = activeColumns.length > 0 && activeRows.length > 0;
 
   const slicerVisualIds = useMemo(
-    () =>
-      report.pages.flatMap((p) =>
+    () => [
+      ...report.pages.flatMap((p) =>
         p.visuals.filter((v) => v.type === 'slicer').map((v) => v.id)
       ),
-    [report.pages]
+      ...report.filters
+        .map((f) => f.sourceVisualId)
+        .filter(
+          (id) =>
+            id.startsWith('filterbar:') || id.startsWith('filterbar_rel:')
+        ),
+    ],
+    [report.pages, report.filters]
   );
 
   const seasonalityDetectionEnabled = useMemo(() => {
@@ -226,9 +533,13 @@ export default function App() {
     lastAnalyzedSignature !== currentSliceSignature;
 
   const buildStarterVisuals = (columns: ColumnSchema[]): VisualConfig[] => {
-    const firstCat = columns.find((c) => c.type !== 'number')?.name ?? columns[0].name;
-    const firstVal = columns.find((c) => c.type === 'number')?.name ?? columns[0].name;
-    const hasNumeric = columns.some((c) => c.type === 'number');
+    const firstCat =
+      columns.find((c) => !isNumericColumnType(c.type) && c.type !== 'id')?.name ??
+      columns.find((c) => !isNumericColumnType(c.type))?.name ??
+      columns[0].name;
+    const firstVal =
+      columns.find((c) => isNumericColumnType(c.type))?.name ?? columns[0].name;
+    const hasNumeric = columns.some((c) => isNumericColumnType(c.type));
     const stamp = `${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
 
     return [
@@ -240,7 +551,7 @@ export default function App() {
         valueField: firstVal,
         aggregation: hasNumeric ? 'sum' : 'count',
         dateGranularity: 'month',
-        colorPalette: 'blue',
+        colorPalette: 'theme',
         colSpan: 4,
         height: 180,
       },
@@ -252,7 +563,7 @@ export default function App() {
         valueField: firstVal,
         aggregation: hasNumeric ? 'sum' : 'count',
         dateGranularity: 'month',
-        colorPalette: 'blue',
+        colorPalette: 'theme',
         sortMode:
           columns.find((c) => c.name === firstCat)?.type === 'date'
             ? 'label-asc'
@@ -263,11 +574,18 @@ export default function App() {
     ];
   };
 
-  // Data loading handlers
+  // Data loading handlers (parsed off-thread via Web Worker)
   const handleFileUpload = async (file: File) => {
     setErrorMessage(null);
+    setImportState({
+      fileName: file.name,
+      progress: { phase: 'reading', percent: 5, message: `Reading ${file.name}…` },
+    });
     try {
-      const parsed = await parseUploadedFile(file);
+      const parsed = await dataEngineClient.parseFile(file, (progress) => {
+        setImportState({ fileName: file.name, progress });
+      });
+      userMutatedBeforeHydrationRef.current = true;
       const starterVisuals = buildStarterVisuals(parsed.columns);
 
       const pageId = `page_${Date.now()}`;
@@ -279,20 +597,31 @@ export default function App() {
         pages: [{ id: pageId, name: 'Page 1', visuals: starterVisuals }],
         activePageId: pageId,
         filters: [],
+        columnFormats: {},
       });
+      setUndoHistory(EMPTY_UNDO_HISTORY);
       setSelectedVisualId(starterVisuals[1].id);
       setActiveTab('report');
     } catch (err) {
       setErrorMessage(
         err instanceof Error ? err.message : 'Could not parse this file. Check that it is valid.'
       );
+    } finally {
+      setImportState(null);
     }
   };
 
   const handleImportDatasetFile = async (file: File) => {
     setErrorMessage(null);
+    setImportState({
+      fileName: file.name,
+      progress: { phase: 'reading', percent: 5, message: `Reading ${file.name}…` },
+    });
     try {
-      const parsed = await parseUploadedFile(file);
+      const parsed = await dataEngineClient.parseFile(file, (progress) => {
+        setImportState({ fileName: file.name, progress });
+      });
+      userMutatedBeforeHydrationRef.current = true;
       const starterVisuals = buildStarterVisuals(parsed.columns);
       const hasExistingData =
         report.columns.length > 0 || report.pages.some((p) => (p.columns?.length ?? 0) > 0);
@@ -313,6 +642,7 @@ export default function App() {
           ],
           activePageId: pageId,
           filters: [],
+          columnFormats: {},
         });
         setSelectedVisualId(starterVisuals[1].id);
         setActiveTab('report');
@@ -351,11 +681,14 @@ export default function App() {
       setErrorMessage(
         err instanceof Error ? err.message : 'Could not parse this file. Check that it is valid.'
       );
+    } finally {
+      setImportState(null);
     }
   };
 
   const handleLoadSample = () => {
     setErrorMessage(null);
+    userMutatedBeforeHydrationRef.current = true;
     const sample = getSampleDataset();
     setReport({
       version: 1,
@@ -365,145 +698,374 @@ export default function App() {
       pages: sample.pages,
       activePageId: sample.pages[0].id,
       filters: [],
+      columnFormats: {},
     });
+    setUndoHistory(EMPTY_UNDO_HISTORY);
     setSelectedVisualId(null);
     setActiveTab('report');
   };
 
-  // Clean data actions
-  const handleRenameColumn = (columnId: string, newName: string) => {
+  const recordUndoPoint = (coalesceKey?: string) => {
+    const snapshot = captureUndoSnapshot(
+      reportRef.current,
+      selectedVisualIdRef.current
+    );
+    setUndoHistory((prev) => pushUndoSnapshot(prev, snapshot, { coalesceKey }));
+  };
+
+  const handleUndo = () => {
+    const currentSnapshot = captureUndoSnapshot(
+      reportRef.current,
+      selectedVisualIdRef.current
+    );
+    const { snapshot, nextState } = undoSnapshot(
+      undoHistoryRef.current,
+      currentSnapshot
+    );
+    if (!snapshot) return;
+    setUndoHistory(nextState);
+    setReport((prev) => restoreUndoSnapshot(prev, snapshot));
+    setSelectedVisualId(snapshot.selectedVisualId);
+  };
+
+  const handleRedo = () => {
+    const currentSnapshot = captureUndoSnapshot(
+      reportRef.current,
+      selectedVisualIdRef.current
+    );
+    const { snapshot, nextState } = redoSnapshot(
+      undoHistoryRef.current,
+      currentSnapshot
+    );
+    if (!snapshot) return;
+    setUndoHistory(nextState);
+    setReport((prev) => restoreUndoSnapshot(prev, snapshot));
+    setSelectedVisualId(snapshot.selectedVisualId);
+  };
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (isReadOnlyRef.current) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      const keyLower = e.key.toLowerCase();
+      const hasModifier = (e.ctrlKey || e.metaKey) && !e.altKey;
+      if (!hasModifier) return;
+
+      const isUndo = !e.shiftKey && keyLower === 'z';
+      const isRedo =
+        (!e.shiftKey && keyLower === 'y') || (e.shiftKey && keyLower === 'z');
+
+      if (isUndo && undoHistoryRef.current.past.length > 0) {
+        e.preventDefault();
+        handleUndo();
+      } else if (isRedo && undoHistoryRef.current.future.length > 0) {
+        e.preventDefault();
+        handleRedo();
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
+
+  // Replayable cleaning pipeline helper
+  const updateCleaningPipeline = (
+    buildNextSteps: (currentSteps: CleaningStep[]) => CleaningStep[],
+    options?: {
+      renamed?: { oldName: string; newName: string };
+      removedColumnName?: string;
+      clearedFilterColumn?: string;
+    }
+  ) => {
+    recordUndoPoint();
     setReport((prev) => {
       const currentPage = prev.pages.find((p) => p.id === activePage.id);
       const isPageDataset = Boolean(currentPage?.columns && currentPage?.rows);
-      const sourceCols = isPageDataset ? currentPage!.columns! : prev.columns;
-      const target = sourceCols.find((c) => c.id === columnId);
-      if (!target || target.name === newName) return prev;
-      const oldName = target.name;
 
-      const renameCols = (cols: ColumnSchema[]) =>
-        cols.map((c) => (c.id === columnId ? { ...c, name: newName } : c));
-      const renameRows = (rowsList: typeof prev.rows) =>
-        rowsList.map((row) => {
-          const nextRow = { ...row };
-          nextRow[newName] = nextRow[oldName];
-          delete nextRow[oldName];
-          return nextRow;
+      const currentCols = isPageDataset ? currentPage!.columns! : prev.columns;
+      const currentRows = isPageDataset ? currentPage!.rows! : prev.rows;
+      const currentSteps = isPageDataset
+        ? (currentPage!.cleaningSteps ?? [])
+        : (prev.cleaningSteps ?? []);
+      const calcCols = isPageDataset
+        ? (currentPage!.calculatedColumns ?? [])
+        : (prev.calculatedColumns ?? []);
+
+      const baseRawCols = isPageDataset
+        ? (currentPage!.rawColumns ?? currentCols.filter((c) => !c.isCalculated))
+        : (prev.rawColumns ?? currentCols.filter((c) => !c.isCalculated));
+      const baseRawRows = isPageDataset
+        ? (currentPage!.rawRows ?? currentRows)
+        : (prev.rawRows ?? currentRows);
+
+      const nextSteps = buildNextSteps(currentSteps);
+      const { columns: nextCols, rows: nextRows } =
+        nextSteps.length === 0
+          ? materializeCalculatedColumns(baseRawCols, baseRawRows, calcCols)
+          : replayCleaningPipeline(baseRawCols, baseRawRows, nextSteps, calcCols);
+
+      const nextColNames = new Set(nextCols.map((c) => c.name));
+      const fallbackText =
+        nextCols.find((c) => !isNumericColumnType(c.type) && c.type !== 'id')?.name ??
+        nextCols.find((c) => !isNumericColumnType(c.type))?.name ??
+        nextCols[0]?.name ??
+        '';
+      const fallbackNum =
+        nextCols.find((c) => isNumericColumnType(c.type))?.name ??
+        nextCols[0]?.name ??
+        '';
+
+      const syncVisuals = (visuals: VisualConfig[]): VisualConfig[] =>
+        visuals.map((v) => {
+          let cat = v.categoryField;
+          let sec = v.secondaryCategoryField;
+          let val = v.valueField;
+
+          if (options?.renamed) {
+            if (cat === options.renamed.oldName) cat = options.renamed.newName;
+            if (sec === options.renamed.oldName) sec = options.renamed.newName;
+            if (val === options.renamed.oldName) val = options.renamed.newName;
+          }
+
+          if (!nextColNames.has(cat)) cat = fallbackText;
+          if (sec && !nextColNames.has(sec)) sec = fallbackText;
+          const measureNames = new Set(
+            (isPageDataset ? (currentPage!.measures ?? []) : (prev.measures ?? [])).map(
+              (m) => m.name
+            )
+          );
+          if (!nextColNames.has(val) && !measureNames.has(val)) {
+            val = fallbackNum;
+          }
+
+          return {
+            ...v,
+            categoryField: cat,
+            secondaryCategoryField: sec,
+            valueField: val,
+          };
         });
-      const renameVisuals = (visuals: VisualConfig[]) =>
-        visuals.map((v) => ({
-          ...v,
-          categoryField: v.categoryField === oldName ? newName : v.categoryField,
-          valueField: v.valueField === oldName ? newName : v.valueField,
-        }));
+
+      const nextFilters = prev.filters
+        .map((f) => {
+          const scopeMatches = isPageDataset
+            ? f.pageId === activePage.id || f.isGlobal
+            : !f.pageId || !prev.pages.find((p) => p.id === f.pageId)?.columns;
+          if (!scopeMatches) return f;
+          if (options?.renamed && f.field === options.renamed.oldName) {
+            return { ...f, field: options.renamed.newName };
+          }
+          return f;
+        })
+        .filter((f) => {
+          const scopeMatches = isPageDataset
+            ? f.pageId === activePage.id || f.isGlobal
+            : !f.pageId || !prev.pages.find((p) => p.id === f.pageId)?.columns;
+          if (!scopeMatches) return true;
+          if (options?.clearedFilterColumn && f.field === options.clearedFilterColumn) {
+            return false;
+          }
+          return nextColNames.has(f.field);
+        });
+
+      let nextColumnFormats = prev.columnFormats;
+      if (options?.renamed && prev.columnFormats?.[options.renamed.oldName]) {
+        const cloned = { ...prev.columnFormats };
+        cloned[options.renamed.newName] = cloned[options.renamed.oldName];
+        delete cloned[options.renamed.oldName];
+        nextColumnFormats = cloned;
+      }
 
       if (isPageDataset) {
         const pages = prev.pages.map((p) =>
-          p.id === activePage.id && p.columns && p.rows
+          p.id === activePage.id
             ? {
                 ...p,
-                columns: renameCols(p.columns),
-                rows: renameRows(p.rows),
-                visuals: renameVisuals(p.visuals),
+                columns: nextCols,
+                rows: nextRows,
+                rawColumns: nextSteps.length > 0 ? baseRawCols : undefined,
+                rawRows: nextSteps.length > 0 ? baseRawRows : undefined,
+                cleaningSteps: nextSteps.length > 0 ? nextSteps : undefined,
+                visuals: syncVisuals(p.visuals),
               }
             : p
         );
-        const filters = prev.filters.map((f) =>
-          f.field === oldName && (f.pageId === activePage.id || f.isGlobal)
-            ? { ...f, field: newName }
-            : f
-        );
-        return { ...prev, pages, filters };
-      }
-
-      const columns = renameCols(prev.columns);
-      const rows = renameRows(prev.rows);
-      const pages = prev.pages.map((p) =>
-        p.columns ? p : { ...p, visuals: renameVisuals(p.visuals) }
-      );
-      const filters = prev.filters.map((f) =>
-        f.field === oldName ? { ...f, field: newName } : f
-      );
-
-      return { ...prev, columns, rows, pages, filters };
-    });
-  };
-
-  const handleChangeColumnType = (columnId: string, newType: ColumnType) => {
-    setReport((prev) => {
-      const currentPage = prev.pages.find((p) => p.id === activePage.id);
-      if (currentPage?.columns && currentPage?.rows) {
         return {
           ...prev,
-          pages: prev.pages.map((p) =>
-            p.id === activePage.id && p.columns
-              ? {
-                  ...p,
-                  columns: p.columns.map((c) => (c.id === columnId ? { ...c, type: newType } : c)),
-                }
-              : p
-          ),
+          pages,
+          filters: nextFilters,
+          columnFormats: nextColumnFormats,
         };
       }
+
+      const pages = prev.pages.map((p) =>
+        p.columns ? p : { ...p, visuals: syncVisuals(p.visuals) }
+      );
       return {
         ...prev,
-        columns: prev.columns.map((c) => (c.id === columnId ? { ...c, type: newType } : c)),
+        columns: nextCols,
+        rows: nextRows,
+        rawColumns: nextSteps.length > 0 ? baseRawCols : undefined,
+        rawRows: nextSteps.length > 0 ? baseRawRows : undefined,
+        cleaningSteps: nextSteps.length > 0 ? nextSteps : undefined,
+        pages,
+        filters: nextFilters,
+        columnFormats: nextColumnFormats,
       };
     });
   };
 
+  type CleaningStepDraft =
+    | { type: 'remove_duplicates'; columnName?: string }
+    | {
+        type: 'fill_missing';
+        columnName: string;
+        strategy: 'custom' | 'forward_fill' | 'mean_or_zero';
+        fillValue?: string;
+      }
+    | { type: 'drop_missing'; columnName?: string }
+    | {
+        type: 'find_replace';
+        columnName: string;
+        findText: string;
+        replaceText: string;
+        exactMatch: boolean;
+      }
+    | {
+        type: 'split_column';
+        columnName: string;
+        delimiter: string;
+        removeOriginal?: boolean;
+      }
+    | { type: 'change_type'; columnName: string; newType: ColumnType }
+    | { type: 'trim_whitespace'; columnName?: string }
+    | { type: 'rename_column'; oldName: string; newName: string }
+    | { type: 'remove_column'; columnName: string };
+
+  const handleApplyCleaningStep = (draft: CleaningStepDraft) => {
+    const newStep: CleaningStep = {
+      ...draft,
+      id: `step_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    } as CleaningStep;
+    updateCleaningPipeline((steps) => [...steps, newStep]);
+  };
+
+  const handleMoveCleaningStep = (stepId: string, direction: 'up' | 'down') => {
+    updateCleaningPipeline((steps) => {
+      const idx = steps.findIndex((s) => s.id === stepId);
+      if (idx === -1) return steps;
+      const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
+      if (targetIdx < 0 || targetIdx >= steps.length) return steps;
+      const copy = [...steps];
+      const [moved] = copy.splice(idx, 1);
+      copy.splice(targetIdx, 0, moved);
+      return copy;
+    });
+  };
+
+  const handleRemoveCleaningStep = (stepId: string) => {
+    updateCleaningPipeline((steps) => steps.filter((s) => s.id !== stepId));
+  };
+
+  const handleClearCleaningSteps = () => {
+    updateCleaningPipeline(() => []);
+  };
+
+  // Clean data actions routed through the replayable pipeline
+  const handleRenameColumn = (columnId: string, newName: string) => {
+    const target = activeColumns.find((c) => c.id === columnId);
+    if (!target || target.name === newName) return;
+
+    if (target.isCalculated) {
+      const calcCol = activeCalculatedColumns.find((c) => c.id === columnId);
+      if (calcCol) {
+        handleSaveCalculatedColumn(
+          activePage.id,
+          { name: newName, expression: calcCol.expression, type: calcCol.type },
+          calcCol.id
+        );
+      }
+      return;
+    }
+
+    const step: CleaningStep = {
+      id: `step_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      type: 'rename_column',
+      oldName: target.name,
+      newName,
+    };
+    updateCleaningPipeline((steps) => [...steps, step], {
+      renamed: { oldName: target.name, newName },
+    });
+  };
+
+  const handleChangeColumnType = (columnId: string, newType: ColumnType) => {
+    const target = activeColumns.find((c) => c.id === columnId);
+    if (!target || target.type === newType || target.isCalculated) return;
+    const step: CleaningStep = {
+      id: `step_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      type: 'change_type',
+      columnName: target.name,
+      newType,
+    };
+    updateCleaningPipeline((steps) => [...steps, step]);
+  };
+
   const handleRemoveColumn = (columnId: string) => {
+    if (activeColumns.length <= 1) return;
+    const target = activeColumns.find((c) => c.id === columnId);
+    if (!target || target.isCalculated) return;
+    const step: CleaningStep = {
+      id: `step_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      type: 'remove_column',
+      columnName: target.name,
+    };
+    updateCleaningPipeline((steps) => [...steps, step], {
+      removedColumnName: target.name,
+    });
+  };
+
+  const handleUpdateColumnFormat = (
+    columnName: string,
+    format: ColumnNumberFormat | null
+  ) => {
+    recordUndoPoint();
     setReport((prev) => {
-      const currentPage = prev.pages.find((p) => p.id === activePage.id);
-      const isPageDataset = Boolean(currentPage?.columns && currentPage?.rows);
-      const sourceCols = isPageDataset ? currentPage!.columns! : prev.columns;
-      if (sourceCols.length <= 1) return prev;
-      const target = sourceCols.find((c) => c.id === columnId);
-      if (!target) return prev;
+      const nextFormats = { ...(prev.columnFormats ?? {}) };
+      const hasFormat =
+        format !== null &&
+        (format.decimals !== undefined ||
+          (format.prefix !== undefined && format.prefix !== '') ||
+          (format.suffix !== undefined && format.suffix !== '') ||
+          Boolean(format.compact));
 
-      const remainingCols = sourceCols.filter((c) => c.id !== columnId);
-      const fallbackText =
-        remainingCols.find((c) => c.type !== 'number')?.name ?? remainingCols[0].name;
-      const fallbackNum =
-        remainingCols.find((c) => c.type === 'number')?.name ?? remainingCols[0].name;
-
-      const stripRows = (rowsList: typeof prev.rows) =>
-        rowsList.map((row) => {
-          const next = { ...row };
-          delete next[target.name];
-          return next;
-        });
-
-      const remapVisuals = (visuals: VisualConfig[]) =>
-        visuals.map((v) => ({
-          ...v,
-          categoryField: v.categoryField === target.name ? fallbackText : v.categoryField,
-          valueField: v.valueField === target.name ? fallbackNum : v.valueField,
-        }));
-
-      if (isPageDataset) {
-        const pages = prev.pages.map((p) =>
-          p.id === activePage.id && p.columns && p.rows
-            ? {
-                ...p,
-                columns: remainingCols,
-                rows: stripRows(p.rows),
-                visuals: remapVisuals(p.visuals),
-              }
-            : p
-        );
-        const filters = prev.filters.filter(
-          (f) => !(f.field === target.name && (f.pageId === activePage.id || f.isGlobal))
-        );
-        return { ...prev, pages, filters };
+      if (!hasFormat) {
+        delete nextFormats[columnName];
+      } else {
+        const cleaned: ColumnNumberFormat = {};
+        if (typeof format.decimals === 'number' && Number.isFinite(format.decimals)) {
+          cleaned.decimals = Math.max(0, Math.min(6, Math.round(format.decimals)));
+        }
+        if (format.prefix) cleaned.prefix = format.prefix.slice(0, 12);
+        if (format.suffix) cleaned.suffix = format.suffix.slice(0, 12);
+        if (format.compact) cleaned.compact = true;
+        nextFormats[columnName] = cleaned;
       }
 
-      const rows = stripRows(prev.rows);
-      const pages = prev.pages.map((p) =>
-        p.columns ? p : { ...p, visuals: remapVisuals(p.visuals) }
-      );
-      const filters = prev.filters.filter((f) => f.field !== target.name);
-
-      return { ...prev, columns: remainingCols, rows, pages, filters };
+      return {
+        ...prev,
+        columnFormats: nextFormats,
+      };
     });
   };
 
@@ -514,48 +1076,439 @@ export default function App() {
     exactMatch: boolean
   ): number => {
     let replacedCount = 0;
-    const nextRows = activeRows.map((row) => {
-      const current = row[columnName];
+    for (let i = 0; i < activeRows.length; i++) {
+      const current = activeRows[i][columnName];
       const str = current === null || current === undefined ? '' : String(current);
-      if (exactMatch) {
-        if (str === findText) {
-          replacedCount++;
-          return { ...row, [columnName]: replaceText };
-        }
-      } else if (str.includes(findText)) {
+      if (exactMatch ? str === findText : str.includes(findText)) {
         replacedCount++;
-        return { ...row, [columnName]: str.split(findText).join(replaceText) };
       }
-      return row;
-    });
+    }
 
     if (replacedCount > 0) {
-      setReport((prev) => {
-        const currentPage = prev.pages.find((p) => p.id === activePage.id);
-        if (currentPage?.columns && currentPage?.rows) {
-          return {
-            ...prev,
-            pages: prev.pages.map((p) =>
-              p.id === activePage.id ? { ...p, rows: nextRows } : p
-            ),
-            filters: prev.filters.filter(
-              (f) => !(f.field === columnName && (f.pageId === activePage.id || f.isGlobal))
-            ),
-          };
-        }
-        return {
-          ...prev,
-          rows: nextRows,
-          // Clear filters on modified column so stale value filters don't hide everything
-          filters: prev.filters.filter((f) => f.field !== columnName),
-        };
+      const step: CleaningStep = {
+        id: `step_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        type: 'find_replace',
+        columnName,
+        findText,
+        replaceText,
+        exactMatch,
+      };
+      updateCleaningPipeline((steps) => [...steps, step], {
+        clearedFilterColumn: columnName,
       });
     }
     return replacedCount;
   };
 
+  // Data modeling: calculated columns, measures, relationships, joins
+  const handleSaveCalculatedColumn = (
+    pageId: string,
+    colDraft: Omit<CalculatedColumnDef, 'id'>,
+    editingId?: string
+  ) => {
+    recordUndoPoint();
+    setReport((prev) => {
+      const targetPage = prev.pages.find((p) => p.id === pageId);
+      const isPageDataset = Boolean(targetPage?.columns && targetPage?.rows);
+      const existingCalcs = isPageDataset
+        ? (targetPage!.calculatedColumns ?? [])
+        : (prev.calculatedColumns ?? []);
+      const prevCalc = editingId
+        ? existingCalcs.find((c) => c.id === editingId)
+        : undefined;
+
+      const updatedDef: CalculatedColumnDef = {
+        id: editingId ?? `calc_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+        ...colDraft,
+      };
+      const nextCalcs = editingId
+        ? existingCalcs.map((c) => (c.id === editingId ? updatedDef : c))
+        : [...existingCalcs, updatedDef];
+
+      const currentCols = isPageDataset ? targetPage!.columns! : prev.columns;
+      const currentRows = isPageDataset ? targetPage!.rows! : prev.rows;
+      const baseCols = (
+        isPageDataset ? (targetPage!.rawColumns ?? currentCols) : (prev.rawColumns ?? currentCols)
+      ).filter((c) => !c.isCalculated);
+      const baseRows = isPageDataset
+        ? (targetPage!.rawRows ?? currentRows)
+        : (prev.rawRows ?? currentRows);
+      const steps = isPageDataset
+        ? (targetPage!.cleaningSteps ?? [])
+        : (prev.cleaningSteps ?? []);
+
+      const { columns: nextCols, rows: nextRows } =
+        steps.length > 0
+          ? replayCleaningPipeline(baseCols, baseRows, steps, nextCalcs)
+          : materializeCalculatedColumns(baseCols, baseRows, nextCalcs);
+
+      const remapRenamedCalc = (visuals: VisualConfig[]) =>
+        prevCalc && prevCalc.name !== updatedDef.name
+          ? visuals.map((v) => ({
+              ...v,
+              categoryField:
+                v.categoryField === prevCalc.name ? updatedDef.name : v.categoryField,
+              secondaryCategoryField:
+                v.secondaryCategoryField === prevCalc.name
+                  ? updatedDef.name
+                  : v.secondaryCategoryField,
+              valueField:
+                v.valueField === prevCalc.name ? updatedDef.name : v.valueField,
+            }))
+          : visuals;
+
+      if (isPageDataset) {
+        return {
+          ...prev,
+          pages: prev.pages.map((p) =>
+            p.id === pageId
+              ? {
+                  ...p,
+                  columns: nextCols,
+                  rows: nextRows,
+                  calculatedColumns: nextCalcs,
+                  visuals: remapRenamedCalc(p.visuals),
+                }
+              : p
+          ),
+        };
+      }
+
+      return {
+        ...prev,
+        columns: nextCols,
+        rows: nextRows,
+        calculatedColumns: nextCalcs,
+        pages: prev.pages.map((p) =>
+          p.columns ? p : { ...p, visuals: remapRenamedCalc(p.visuals) }
+        ),
+      };
+    });
+  };
+
+  const handleDeleteCalculatedColumn = (pageId: string, calcId: string) => {
+    recordUndoPoint();
+    setReport((prev) => {
+      const targetPage = prev.pages.find((p) => p.id === pageId);
+      const isPageDataset = Boolean(targetPage?.columns && targetPage?.rows);
+      const existingCalcs = isPageDataset
+        ? (targetPage!.calculatedColumns ?? [])
+        : (prev.calculatedColumns ?? []);
+      const removed = existingCalcs.find((c) => c.id === calcId);
+      if (!removed) return prev;
+
+      const nextCalcs = existingCalcs.filter((c) => c.id !== calcId);
+      const currentCols = isPageDataset ? targetPage!.columns! : prev.columns;
+      const currentRows = isPageDataset ? targetPage!.rows! : prev.rows;
+      const baseCols = (
+        isPageDataset ? (targetPage!.rawColumns ?? currentCols) : (prev.rawColumns ?? currentCols)
+      ).filter((c) => !c.isCalculated && c.name !== removed.name);
+      const baseRows = (
+        isPageDataset ? (targetPage!.rawRows ?? currentRows) : (prev.rawRows ?? currentRows)
+      ).map((r) => {
+        if (!(removed.name in r)) return r;
+        const copy = { ...r };
+        delete copy[removed.name];
+        return copy;
+      });
+      const steps = isPageDataset
+        ? (targetPage!.cleaningSteps ?? [])
+        : (prev.cleaningSteps ?? []);
+
+      const { columns: nextCols, rows: nextRows } =
+        steps.length > 0
+          ? replayCleaningPipeline(baseCols, baseRows, steps, nextCalcs)
+          : materializeCalculatedColumns(baseCols, baseRows, nextCalcs);
+
+      const fallbackText =
+        nextCols.find((c) => !isNumericColumnType(c.type))?.name ?? nextCols[0]?.name ?? '';
+      const fallbackNum =
+        nextCols.find((c) => isNumericColumnType(c.type))?.name ?? nextCols[0]?.name ?? '';
+      const remapVisuals = (visuals: VisualConfig[]) =>
+        visuals.map((v) => ({
+          ...v,
+          categoryField: v.categoryField === removed.name ? fallbackText : v.categoryField,
+          secondaryCategoryField:
+            v.secondaryCategoryField === removed.name
+              ? fallbackText
+              : v.secondaryCategoryField,
+          valueField: v.valueField === removed.name ? fallbackNum : v.valueField,
+        }));
+
+      if (isPageDataset) {
+        return {
+          ...prev,
+          pages: prev.pages.map((p) =>
+            p.id === pageId
+              ? {
+                  ...p,
+                  columns: nextCols,
+                  rows: nextRows,
+                  calculatedColumns: nextCalcs,
+                  visuals: remapVisuals(p.visuals),
+                }
+              : p
+          ),
+        };
+      }
+
+      return {
+        ...prev,
+        columns: nextCols,
+        rows: nextRows,
+        calculatedColumns: nextCalcs,
+        pages: prev.pages.map((p) =>
+          p.columns ? p : { ...p, visuals: remapVisuals(p.visuals) }
+        ),
+      };
+    });
+  };
+
+  const handleSaveMeasure = (
+    pageId: string,
+    measureDraft: Omit<MeasureDef, 'id'>,
+    editingId?: string
+  ) => {
+    recordUndoPoint();
+    setReport((prev) => {
+      const targetPage = prev.pages.find((p) => p.id === pageId);
+      const isPageDataset = Boolean(targetPage?.columns && targetPage?.rows);
+      const existingMeasures = isPageDataset
+        ? (targetPage!.measures ?? [])
+        : (prev.measures ?? []);
+      const prevMeasure = editingId
+        ? existingMeasures.find((m) => m.id === editingId)
+        : undefined;
+
+      const updated: MeasureDef = {
+        id: editingId ?? `msr_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+        ...measureDraft,
+      };
+      const nextMeasures = editingId
+        ? existingMeasures.map((m) => (m.id === editingId ? updated : m))
+        : [...existingMeasures, updated];
+
+      const remapMeasureName = (visuals: VisualConfig[]) =>
+        prevMeasure && prevMeasure.name !== updated.name
+          ? visuals.map((v) =>
+              v.valueField === prevMeasure.name ? { ...v, valueField: updated.name } : v
+            )
+          : visuals;
+
+      if (isPageDataset) {
+        return {
+          ...prev,
+          pages: prev.pages.map((p) =>
+            p.id === pageId
+              ? { ...p, measures: nextMeasures, visuals: remapMeasureName(p.visuals) }
+              : p
+          ),
+        };
+      }
+
+      return {
+        ...prev,
+        measures: nextMeasures,
+        pages: prev.pages.map((p) =>
+          p.columns ? p : { ...p, visuals: remapMeasureName(p.visuals) }
+        ),
+      };
+    });
+  };
+
+  const handleDeleteMeasure = (pageId: string, measureId: string) => {
+    recordUndoPoint();
+    setReport((prev) => {
+      const targetPage = prev.pages.find((p) => p.id === pageId);
+      const isPageDataset = Boolean(targetPage?.columns && targetPage?.rows);
+      const existingMeasures = isPageDataset
+        ? (targetPage!.measures ?? [])
+        : (prev.measures ?? []);
+      const removed = existingMeasures.find((m) => m.id === measureId);
+      if (!removed) return prev;
+      const nextMeasures = existingMeasures.filter((m) => m.id !== measureId);
+
+      const cols = isPageDataset ? targetPage!.columns! : prev.columns;
+      const fallbackVal =
+        cols.find((c) => isNumericColumnType(c.type))?.name ?? cols[0]?.name ?? '';
+      const remapVisuals = (visuals: VisualConfig[]) =>
+        visuals.map((v) =>
+          v.valueField === removed.name ? { ...v, valueField: fallbackVal } : v
+        );
+
+      if (isPageDataset) {
+        return {
+          ...prev,
+          pages: prev.pages.map((p) =>
+            p.id === pageId
+              ? { ...p, measures: nextMeasures, visuals: remapVisuals(p.visuals) }
+              : p
+          ),
+        };
+      }
+
+      return {
+        ...prev,
+        measures: nextMeasures,
+        pages: prev.pages.map((p) =>
+          p.columns ? p : { ...p, visuals: remapVisuals(p.visuals) }
+        ),
+      };
+    });
+  };
+
+  const handleAddRelationship = (rel: Omit<DatasetRelationship, 'id'>) => {
+    recordUndoPoint();
+    const created: DatasetRelationship = {
+      ...rel,
+      id: `rel_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+    };
+    setReport((prev) => ({
+      ...prev,
+      relationships: [...(prev.relationships ?? []), created],
+    }));
+  };
+
+  const handleRemoveRelationship = (relId: string) => {
+    recordUndoPoint();
+    setReport((prev) => ({
+      ...prev,
+      relationships: (prev.relationships ?? []).filter((r) => r.id !== relId),
+    }));
+  };
+
+  const handleExecuteJoin = (params: {
+    leftPageId: string;
+    rightPageId: string;
+    joinType: JoinType;
+    leftKey: string;
+    rightKey: string;
+    outputMode: 'new_page' | 'update_left';
+    outputName: string;
+  }) => {
+    const leftEntry = modelDatasets.find((d) => d.pageId === params.leftPageId);
+    const rightEntry = modelDatasets.find((d) => d.pageId === params.rightPageId);
+    if (!leftEntry || !rightEntry) return;
+
+    const joined = executeDatasetJoin({
+      leftName: leftEntry.datasetName,
+      leftColumns: leftEntry.columns,
+      leftRows: leftEntry.rows,
+      rightName: rightEntry.datasetName,
+      rightColumns: rightEntry.columns,
+      rightRows: rightEntry.rows,
+      joinType: params.joinType,
+      leftKey: params.leftKey,
+      rightKey: params.rightKey,
+    });
+
+    recordUndoPoint();
+    const starterVisuals = buildStarterVisuals(joined.columns);
+
+    if (params.outputMode === 'new_page') {
+      const newPageId = `page_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+      setReport((prev) => {
+        const existingNames = new Set(prev.pages.map((p) => p.name.toLowerCase()));
+        let uniqueName = params.outputName;
+        let suffix = 2;
+        while (existingNames.has(uniqueName.toLowerCase())) {
+          uniqueName = `${params.outputName} (${suffix})`;
+          suffix++;
+        }
+        const newPage: ReportPage = {
+          id: newPageId,
+          name: uniqueName,
+          datasetName: params.outputName,
+          columns: joined.columns,
+          rows: joined.rows,
+          visuals: starterVisuals,
+        };
+        return {
+          ...prev,
+          pages: [...prev.pages, newPage],
+          activePageId: newPageId,
+        };
+      });
+      setSelectedVisualId(starterVisuals[1]?.id ?? null);
+      setActiveTab('report');
+      return;
+    }
+
+    // update_left
+    setReport((prev) => {
+      const targetPage = prev.pages.find((p) => p.id === params.leftPageId);
+      const isPageDataset = Boolean(targetPage?.columns && targetPage?.rows);
+      const colNames = new Set(joined.columns.map((c) => c.name));
+      const fallbackCat =
+        joined.columns.find((c) => !isNumericColumnType(c.type))?.name ??
+        joined.columns[0]?.name ??
+        '';
+      const fallbackNum =
+        joined.columns.find((c) => isNumericColumnType(c.type))?.name ??
+        joined.columns[0]?.name ??
+        '';
+
+      const sanitizeVisuals = (visuals: VisualConfig[]) =>
+        visuals.map((v) => ({
+          ...v,
+          categoryField: colNames.has(v.categoryField) ? v.categoryField : fallbackCat,
+          secondaryCategoryField:
+            v.secondaryCategoryField && colNames.has(v.secondaryCategoryField)
+              ? v.secondaryCategoryField
+              : v.secondaryCategoryField
+                ? fallbackCat
+                : undefined,
+          valueField: colNames.has(v.valueField) ? v.valueField : fallbackNum,
+          secondaryValueField:
+            v.secondaryValueField && colNames.has(v.secondaryValueField)
+              ? v.secondaryValueField
+              : undefined,
+        }));
+
+      if (isPageDataset) {
+        return {
+          ...prev,
+          pages: prev.pages.map((p) =>
+            p.id === params.leftPageId
+              ? {
+                  ...p,
+                  datasetName: params.outputName,
+                  columns: joined.columns,
+                  rows: joined.rows,
+                  rawColumns: undefined,
+                  rawRows: undefined,
+                  cleaningSteps: undefined,
+                  calculatedColumns: undefined,
+                  visuals: sanitizeVisuals(p.visuals),
+                }
+              : p
+          ),
+          filters: prev.filters.filter(
+            (f) => f.pageId !== params.leftPageId || colNames.has(f.field)
+          ),
+        };
+      }
+
+      return {
+        ...prev,
+        datasetName: params.outputName,
+        columns: joined.columns,
+        rows: joined.rows,
+        rawColumns: undefined,
+        rawRows: undefined,
+        cleaningSteps: undefined,
+        calculatedColumns: undefined,
+        pages: prev.pages.map((p) =>
+          p.columns ? p : { ...p, visuals: sanitizeVisuals(p.visuals) }
+        ),
+        filters: prev.filters.filter((f) => colNames.has(f.field)),
+      };
+    });
+  };
+
   // Visual CRUD & Grid Reordering
   const handleAddVisual = (config: Omit<VisualConfig, 'id'>) => {
+    recordUndoPoint();
     const newVisual: VisualConfig = {
       ...config,
       id: `vis_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -573,41 +1526,66 @@ export default function App() {
   const handleQuickCreateVisual = (type: VisualType) => {
     if (activeColumns.length === 0) return;
     const catField =
-      activeColumns.find((c) => c.type !== 'number')?.name ?? activeColumns[0].name;
-    const valCol = activeColumns.find((c) => c.type === 'number');
+      activeColumns.find((c) => !isNumericColumnType(c.type) && c.type !== 'id')?.name ??
+      activeColumns.find((c) => !isNumericColumnType(c.type))?.name ??
+      activeColumns[0].name;
+    const secondCatField =
+      activeColumns.find(
+        (c) => c.name !== catField && !isNumericColumnType(c.type) && c.type !== 'id'
+      )?.name ??
+      activeColumns.find((c) => c.name !== catField)?.name ??
+      catField;
+    const numericCols = activeColumns.filter((c) => isNumericColumnType(c.type));
+    const valCol = numericCols[0];
     const valField = valCol?.name ?? activeColumns[0].name;
+    const secondValField = numericCols[1]?.name ?? valField;
     const agg = valCol ? 'sum' : 'count';
 
     const titleMap: Record<VisualType, string> = {
       kpi: `${agg === 'sum' ? 'Total' : 'Count of'} ${valField}`,
       column: `${valField} by ${catField}`,
+      stacked_column: `${valField} by ${catField} & ${secondCatField}`,
       bar: `${valField} by ${catField}`,
+      combo: `${valField} & ${secondValField} by ${catField}`,
       line: `${valField} over ${catField}`,
+      scatter: `${valField} vs ${secondValField}`,
       pie: `${valField} share by ${catField}`,
       table: `${catField} summary`,
       slicer: `Filter by ${catField}`,
+      heatmap: `${valField} (${catField} × ${secondCatField})`,
+      treemap: `${valField} hierarchy by ${catField}`,
+      waterfall: `${valField} waterfall bridge`,
+      funnel: `${valField} funnel by ${catField}`,
+      gauge: `${valField} vs target`,
     };
+
+    const layout = buildDefaultVisualLayoutForType(type);
 
     handleAddVisual({
       type,
       title: titleMap[type],
       categoryField: catField,
+      secondaryCategoryField:
+        type === 'heatmap' || type === 'stacked_column' ? secondCatField : undefined,
       valueField: valField,
+      secondaryValueField:
+        type === 'combo' || type === 'scatter' ? secondValField : undefined,
       aggregation: agg,
       dateGranularity: 'month',
-      colorPalette: type === 'pie' ? 'classic' : 'blue',
+      colorPalette: 'theme',
       donut: type === 'pie',
       sortMode:
-        activeColumns.find((c) => c.name === catField)?.type === 'date'
+        activeColumns.find((c) => c.name === catField)?.type === 'date' || type === 'waterfall'
           ? 'label-asc'
           : 'value-desc',
-      colSpan: type === 'kpi' ? 3 : type === 'slicer' ? 4 : 6,
-      height: type === 'kpi' ? 180 : 320,
+      colSpan: layout.colSpan,
+      height: layout.height,
     });
   };
 
   const handleQuickAddField = (column: ColumnSchema) => {
-    if (column.type === 'number') {
+    if (isReadOnly) return;
+    if (isNumericColumnType(column.type)) {
       setAddModalConfig({
         open: true,
         initialType: 'column',
@@ -629,7 +1607,32 @@ export default function App() {
     setActiveTab('report');
   };
 
+  const handleQuickAddMeasure = (measure: MeasureDef) => {
+    if (isReadOnly) return;
+    setAddModalConfig({
+      open: true,
+      initialType: 'kpi',
+      initialValueField: measure.name,
+    });
+    setActiveTab('report');
+  };
+
   const handleUpdateVisual = (visualId: string, patch: Partial<VisualConfig>) => {
+    const currentReport = reportRef.current;
+    const currentPage =
+      currentReport.pages.find((p) => p.id === currentReport.activePageId) ?? currentReport.pages[0];
+    const target = currentPage?.visuals.find((v) => v.id === visualId);
+    if (!target) return;
+
+    const patchEntries = Object.entries(patch) as Array<
+      [keyof VisualConfig, VisualConfig[keyof VisualConfig]]
+    >;
+    const hasActualChange = patchEntries.some(([key, value]) => target[key] !== value);
+    if (!hasActualChange) return;
+
+    const patchKeys = Object.keys(patch).sort().join(',');
+    recordUndoPoint(`update:${visualId}:${patchKeys}`);
+
     setReport((prev) => ({
       ...prev,
       pages: prev.pages.map((p) =>
@@ -644,6 +1647,7 @@ export default function App() {
   };
 
   const handleRemoveVisual = (visualId: string) => {
+    recordUndoPoint();
     setReport((prev) => ({
       ...prev,
       pages: prev.pages.map((p) =>
@@ -660,6 +1664,7 @@ export default function App() {
     const source = activePage.visuals.find((v) => v.id === visualId);
     if (!source) return;
 
+    recordUndoPoint();
     const cloned = JSON.parse(JSON.stringify(source)) as VisualConfig;
     const newId = `vis_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const duplicated: VisualConfig = {
@@ -686,6 +1691,25 @@ export default function App() {
     setSelectedVisualId(newId);
   };
 
+  const handleMoveVisualOrder = (visualId: string, direction: -1 | 1) => {
+    if (isReadOnly) return;
+    const idx = activePage.visuals.findIndex((v) => v.id === visualId);
+    if (idx === -1) return;
+    const targetIdx = idx + direction;
+    if (targetIdx < 0 || targetIdx >= activePage.visuals.length) return;
+    recordUndoPoint(`reorder:${visualId}`);
+    setReport((prev) => ({
+      ...prev,
+      pages: prev.pages.map((p) => {
+        if (p.id !== activePage.id) return p;
+        const nextVisuals = [...p.visuals];
+        const [moved] = nextVisuals.splice(idx, 1);
+        nextVisuals.splice(targetIdx, 0, moved);
+        return { ...p, visuals: nextVisuals };
+      }),
+    }));
+  };
+
   const clearDragState = () => {
     setDraggedVisualId(null);
     setDragOverVisualId(null);
@@ -693,9 +1717,12 @@ export default function App() {
     setDragSnapColStart(null);
   };
 
+  const zoomScale = zoomLevel / 100;
+
   const computeSnappedColForPointer = (clientX: number, colSpan: number): number => {
     const gridLeft = canvasGridRef.current?.getBoundingClientRect().left ?? 0;
-    return calculateSnappedColumn(clientX - dragGrabOffsetX, gridLeft, gridWidth, colSpan);
+    const unscaledLeftOffset = (clientX - dragGrabOffsetX - gridLeft) / zoomScale;
+    return calculateSnappedColumn(unscaledLeftOffset, 0, gridWidth, colSpan);
   };
 
   const handleDragStartCard = (visualId: string, grabOffsetX: number) => {
@@ -730,7 +1757,12 @@ export default function App() {
     }
 
     const snappedCol = computeSnappedColForPointer(clientX, activeDragVisual.colSpan);
+    if (draggedVisualId === targetVisualId && activeDragVisual.colStart === snappedCol) {
+      clearDragState();
+      return;
+    }
 
+    recordUndoPoint();
     setReport((prev) => ({
       ...prev,
       pages: prev.pages.map((p) => {
@@ -769,13 +1801,38 @@ export default function App() {
     clearDragState();
   };
 
-  // Cross-filtering
+  const handleAutoLayout = () => {
+    const nextVisuals = autoLayoutVisuals(activePage.visuals);
+    const changed =
+      nextVisuals.length !== activePage.visuals.length ||
+      nextVisuals.some((v, idx) => {
+        const prevVis = activePage.visuals[idx];
+        return (
+          v.id !== prevVis.id ||
+          v.colSpan !== prevVis.colSpan ||
+          v.colStart !== prevVis.colStart ||
+          v.height !== prevVis.height
+        );
+      });
+    if (!changed) return;
+
+    recordUndoPoint();
+    setReport((prev) => ({
+      ...prev,
+      pages: prev.pages.map((p) =>
+        p.id === activePage.id ? { ...p, visuals: nextVisuals } : p
+      ),
+    }));
+  };
+
+  // Cross-filtering (recorded in undo/redo stack)
   const handleToggleFilter = (
     sourceVisualId: string,
     field: string,
     granularity: DateGranularity,
     key: string
   ) => {
+    recordUndoPoint();
     setReport((prev) => {
       const existing = prev.filters.find((f) => f.sourceVisualId === sourceVisualId);
       let nextFilters: ActiveFilter[];
@@ -823,24 +1880,75 @@ export default function App() {
   };
 
   const handleClearVisualFilter = (sourceVisualId: string) => {
+    if (!reportRef.current.filters.some((f) => f.sourceVisualId === sourceVisualId)) return;
+    recordUndoPoint();
     setReport((prev) => ({
       ...prev,
       filters: prev.filters.filter((f) => f.sourceVisualId !== sourceVisualId),
     }));
   };
 
+  const handleApplyRelativeDateFilter = (
+    field: string,
+    preset: RelativeDatePreset | null,
+    anchorDate?: string
+  ) => {
+    if (!field) return;
+    const sourceVisualId = `filterbar_rel:${field}`;
+    const filterId = `flt_rel_${field}`;
+    recordUndoPoint();
+    setReport((prev) => {
+      const existing = prev.filters.find((f) => f.sourceVisualId === sourceVisualId);
+      if (preset === null) {
+        return {
+          ...prev,
+          filters: prev.filters.filter((f) => f.sourceVisualId !== sourceVisualId),
+        };
+      }
+      const nextFilter: ActiveFilter = {
+        id: existing?.id ?? filterId,
+        sourceVisualId,
+        pageId: existing?.pageId ?? activePage.id,
+        isGlobal: existing?.isGlobal ?? false,
+        field,
+        granularity: 'full',
+        values: [preset],
+        relativePreset: preset,
+        anchorDate,
+      };
+      if (existing) {
+        return {
+          ...prev,
+          filters: prev.filters.map((f) =>
+            f.sourceVisualId === sourceVisualId ? nextFilter : f
+          ),
+        };
+      }
+      return {
+        ...prev,
+        filters: [...prev.filters, nextFilter],
+      };
+    });
+  };
+
   const handleRemoveFilterValue = (filterId: string, value: string) => {
+    recordUndoPoint();
     setReport((prev) => ({
       ...prev,
       filters: prev.filters
-        .map((f) =>
-          f.id === filterId ? { ...f, values: f.values.filter((v) => v !== value) } : f
-        )
-        .filter((f) => f.values.length > 0),
+        .map((f) => {
+          if (f.id !== filterId) return f;
+          if (f.relativePreset || value.startsWith('__rel:')) {
+            return { ...f, values: [], relativePreset: undefined };
+          }
+          return { ...f, values: f.values.filter((v) => v !== value) };
+        })
+        .filter((f) => f.values.length > 0 || Boolean(f.relativePreset)),
     }));
   };
 
   const handleToggleFilterGlobal = (filterId: string) => {
+    recordUndoPoint();
     setReport((prev) => ({
       ...prev,
       filters: prev.filters.map((f) =>
@@ -852,6 +1960,8 @@ export default function App() {
   };
 
   const handleToggleAllGlobal = (isGlobal: boolean) => {
+    if (activePageFilters.length === 0) return;
+    recordUndoPoint();
     setReport((prev) => ({
       ...prev,
       filters: prev.filters.map((f) =>
@@ -863,11 +1973,167 @@ export default function App() {
   };
 
   const handleClearAllFilters = () => {
+    if (activePageFilters.length === 0) return;
+    recordUndoPoint();
     setReport((prev) => ({
       ...prev,
       filters: prev.filters.filter(
         (f) => !(f.isGlobal || !f.pageId || f.pageId === activePage.id)
       ),
+    }));
+  };
+
+  // Scheduled-style filter snapshot bookmarks
+  const computeSnapshotMetricPreview = (
+    page: ReportPage,
+    cols: ColumnSchema[],
+    rows: DataRow[],
+    filtersForScope: ActiveFilter[]
+  ): { rowCount: number; metricPreview?: string } => {
+    const sliced = filterRows(rows, cols, filtersForScope);
+    const kpiVisual = page.visuals.find((v) => v.type === 'kpi');
+    const targetVisual = kpiVisual ?? page.visuals[0];
+    if (targetVisual) {
+      const valField = targetVisual.valueField;
+      const agg = targetVisual.aggregation;
+      const kpi = computeKpiValue(sliced, valField, agg);
+      const formatted = formatMetricValue(
+        kpi.value,
+        agg,
+        true,
+        reportRef.current.columnFormats?.[valField]
+      );
+      return {
+        rowCount: sliced.length,
+        metricPreview: `${targetVisual.title}: ${formatted}`,
+      };
+    }
+    const firstNumCol = cols.find((c) => isNumericColumnType(c.type));
+    if (firstNumCol) {
+      const kpi = computeKpiValue(sliced, firstNumCol.name, 'sum');
+      const formatted = formatMetricValue(
+        kpi.value,
+        'sum',
+        true,
+        reportRef.current.columnFormats?.[firstNumCol.name]
+      );
+      return {
+        rowCount: sliced.length,
+        metricPreview: `${firstNumCol.name}: ${formatted}`,
+      };
+    }
+    return { rowCount: sliced.length };
+  };
+
+  const handleCreateSnapshot = (params: {
+    name: string;
+    cadence: SnapshotCadence;
+    scheduleLabel: string;
+  }) => {
+    if (isReadOnly) return;
+    recordUndoPoint();
+    const scopedFilters = report.filters
+      .filter((f) => f.isGlobal || !f.pageId || f.pageId === activePage.id)
+      .map((f) => ({
+        ...f,
+        values: [...f.values],
+      }));
+    const nowIso = new Date().toISOString();
+    const preview = computeSnapshotMetricPreview(
+      activePage,
+      activeColumns,
+      activeRows,
+      activePageFilters
+    );
+
+    const bookmark: FilterSnapshotBookmark = {
+      id: `snap_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      name: params.name,
+      pageId: activePage.id,
+      filters: scopedFilters,
+      cadence: params.cadence,
+      scheduleLabel: params.scheduleLabel,
+      createdAt: nowIso,
+      lastRunAt: nowIso,
+      rowCountAtCapture: preview.rowCount,
+      metricPreview: preview.metricPreview,
+    };
+
+    setReport((prev) => ({
+      ...prev,
+      snapshots: [bookmark, ...(prev.snapshots ?? [])],
+    }));
+  };
+
+  const handleApplySnapshot = (snapshot: FilterSnapshotBookmark) => {
+    if (!isReadOnly) {
+      recordUndoPoint();
+    }
+    const nowIso = new Date().toISOString();
+    setReport((prev) => {
+      const pageExists = prev.pages.some((p) => p.id === snapshot.pageId);
+      const targetPageId = pageExists ? snapshot.pageId : prev.activePageId;
+      const clonedFilters = snapshot.filters.map((f) => ({
+        ...f,
+        pageId: f.pageId ?? targetPageId,
+        values: [...f.values],
+      }));
+      const remainingFilters = prev.filters.filter(
+        (f) => !(f.isGlobal || !f.pageId || f.pageId === targetPageId)
+      );
+
+      return {
+        ...prev,
+        activePageId: targetPageId,
+        filters: [...remainingFilters, ...clonedFilters],
+        snapshots: isReadOnly
+          ? prev.snapshots
+          : (prev.snapshots ?? []).map((s) =>
+              s.id === snapshot.id ? { ...s, lastRunAt: nowIso } : s
+            ),
+      };
+    });
+    setSelectedVisualId(null);
+  };
+
+  const handleRefreshSnapshot = (snapshotId: string) => {
+    if (isReadOnly) return;
+    const snap = (report.snapshots ?? []).find((s) => s.id === snapshotId);
+    if (!snap) return;
+    const targetPage =
+      report.pages.find((p) => p.id === snap.pageId) ?? activePage;
+    const cols = targetPage.columns ?? report.columns;
+    const rows = targetPage.rows ?? report.rows;
+    const preview = computeSnapshotMetricPreview(
+      targetPage,
+      cols,
+      rows,
+      snap.filters
+    );
+    const nowIso = new Date().toISOString();
+
+    recordUndoPoint();
+    setReport((prev) => ({
+      ...prev,
+      snapshots: (prev.snapshots ?? []).map((s) =>
+        s.id === snapshotId
+          ? {
+              ...s,
+              lastRunAt: nowIso,
+              rowCountAtCapture: preview.rowCount,
+              metricPreview: preview.metricPreview,
+            }
+          : s
+      ),
+    }));
+  };
+
+  const handleDeleteSnapshot = (snapshotId: string) => {
+    if (isReadOnly) return;
+    recordUndoPoint();
+    setReport((prev) => ({
+      ...prev,
+      snapshots: (prev.snapshots ?? []).filter((s) => s.id !== snapshotId),
     }));
   };
 
@@ -883,6 +2149,11 @@ export default function App() {
               datasetName: current.datasetName,
               columns: current.columns,
               rows: current.rows,
+              rawColumns: current.rawColumns,
+              rawRows: current.rawRows,
+              cleaningSteps: current.cleaningSteps,
+              calculatedColumns: current.calculatedColumns,
+              measures: current.measures,
             }
           : {};
       return {
@@ -923,6 +2194,49 @@ export default function App() {
     exportFilteredCsv(activeColumns, filteredRowsList, activeDatasetName);
   };
 
+  const handleExportXlsx = async () => {
+    if (!hasData || filteredRowsList.length === 0) return;
+    setErrorMessage(null);
+    setIsExporting(true);
+    try {
+      await exportFilteredXlsx({
+        datasetName: activeDatasetName,
+        columns: activeColumns,
+        rows: filteredRowsList,
+        totalRowCount: activeRows.length,
+        columnFormats: report.columnFormats,
+        filters: activePageFilters,
+        pageName: activePage.name,
+      });
+    } catch {
+      setErrorMessage('Could not export this dataset as a formatted Excel (.xlsx) workbook.');
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  const handleExportPptx = async () => {
+    if (!hasData || report.pages.length === 0) return;
+    setErrorMessage(null);
+    setIsExporting(true);
+    try {
+      await exportReportPptx({
+        report,
+        activePageId: activePage.id,
+        switchToPage: (pageId) => {
+          setReport((prev) => ({ ...prev, activePageId: pageId }));
+          setSelectedVisualId(null);
+        },
+        getCanvasElement: () => canvasGridRef.current,
+        isDark,
+      });
+    } catch {
+      setErrorMessage('Could not export the report to PowerPoint (.pptx).');
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
   const handleExportPng = async () => {
     if (!canvasGridRef.current) return;
     setErrorMessage(null);
@@ -949,11 +2263,31 @@ export default function App() {
     }
   };
 
+  const handleExitSharedView = () => {
+    setSharedView(null);
+    const url = new URL(window.location.href);
+    url.searchParams.delete('share');
+    window.history.replaceState({}, '', url.toString());
+    loadReportFromStorage()
+      .then((localDoc) => {
+        lastHydratedReportRef.current = localDoc;
+        setReport(localDoc);
+        setSaveStatus('saved');
+        setUndoHistory(EMPTY_UNDO_HISTORY);
+        setSelectedVisualId(null);
+      })
+      .catch(() => {
+        setReport(EMPTY_REPORT);
+      });
+  };
+
   const handleImportJson = async (file: File) => {
     setErrorMessage(null);
     try {
       const imported = await importReportJson(file);
+      userMutatedBeforeHydrationRef.current = true;
       setReport(imported);
+      setUndoHistory(EMPTY_UNDO_HISTORY);
       setSelectedVisualId(null);
       setActiveTab('report');
     } catch (err) {
@@ -993,7 +2327,88 @@ export default function App() {
     }
   };
 
+  const handleAskDataQuestion = async (question: string) => {
+    if (!hasData || activeColumns.length === 0) return;
+    setAskDataLoading(true);
+    setAskDataError(null);
+    setAskDataExplanation(null);
+
+    try {
+      const plan = await askDataForVisual({
+        question,
+        datasetName: activeDatasetName,
+        columns: activeColumns,
+        measures: activeMeasures,
+        filteredRows: filteredRowsList,
+        totalRowCount: activeRows.length,
+        filters: activePageFilters,
+      });
+
+      recordUndoPoint();
+      const newVisual: VisualConfig = {
+        ...plan.visualConfig,
+        id: `vis_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      };
+
+      const colMap = new Map(activeColumns.map((c) => [c.name, c]));
+      const generatedFilters: ActiveFilter[] = plan.filters.map((flt, idx) => {
+        const col = colMap.get(flt.field);
+        const granularity: DateGranularity =
+          col?.type === 'date' ? (plan.visualConfig.dateGranularity ?? 'month') : 'full';
+        return {
+          id: `flt_ask_${Date.now()}_${idx}`,
+          sourceVisualId: `askdata:${newVisual.id}:${idx}`,
+          pageId: activePage.id,
+          isGlobal: false,
+          field: flt.field,
+          granularity,
+          values: flt.values,
+        };
+      });
+
+      setReport((prev) => ({
+        ...prev,
+        pages: prev.pages.map((p) =>
+          p.id === activePage.id ? { ...p, visuals: [...p.visuals, newVisual] } : p
+        ),
+        filters: generatedFilters.length > 0 ? [...prev.filters, ...generatedFilters] : prev.filters,
+      }));
+      setSelectedVisualId(newVisual.id);
+      setAskDataExplanation(plan.explanation);
+    } catch (err) {
+      setAskDataError(
+        err instanceof Error ? err.message : 'Could not build a visual from that question.'
+      );
+    } finally {
+      setAskDataLoading(false);
+    }
+  };
+
+  const handleChangeColorScheme = (nextSchemeId: GlobalColorSchemeId) => {
+    setColorSchemeId(nextSchemeId);
+    const hasCustomPalettes = reportRef.current.pages.some((p) =>
+      p.visuals.some((v) => v.colorPalette !== 'theme')
+    );
+    if (hasCustomPalettes) {
+      recordUndoPoint();
+      setReport((prev) => ({
+        ...prev,
+        pages: prev.pages.map((p) => ({
+          ...p,
+          visuals: p.visuals.map((v) =>
+            v.colorPalette === 'theme' ? v : { ...v, colorPalette: 'theme' }
+          ),
+        })),
+      }));
+    }
+  };
+
   return (
+    <RechartsThemeProvider
+      schemeId={colorSchemeId}
+      isDark={isDark}
+      onChangeSchemeId={handleChangeColorScheme}
+    >
     <div
       className="flex h-screen flex-col overflow-hidden bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100"
       onDragEnd={clearDragState}
@@ -1034,23 +2449,96 @@ export default function App() {
       />
 
       <TopToolbar
-        activeTab={activeTab}
+        activeTab={isReadOnly && (activeTab === 'data' || activeTab === 'model') ? 'report' : activeTab}
         onTabChange={setActiveTab}
         hasData={hasData}
+        hasVisuals={activePage.visuals.length > 0}
         hasFilteredRows={filteredRowCount > 0}
         isDark={isDark}
+        isReadOnly={isReadOnly}
         isExporting={isExporting}
+        saveStatus={isReadOnly ? 'idle' : saveStatus}
+        canUndo={!isReadOnly && undoHistory.past.length > 0}
+        canRedo={!isReadOnly && undoHistory.future.length > 0}
+        zoomLevel={zoomLevel}
+        authUserDisplayName={authUser?.displayName ?? null}
+        onZoomChange={(nextZoom) => setZoomLevel(clampZoomLevel(nextZoom))}
         onToggleTheme={() => setIsDark((d) => !d)}
         onUploadDataClick={() => dataFileInputRef.current?.click()}
         onImportCsvExcelClick={() => appendFileInputRef.current?.click()}
         onLoadSampleClick={handleLoadSample}
+        onOpenDataPreview={() => setDataPreviewOpen(true)}
         onAddVisualClick={() => setAddModalConfig({ open: true })}
+        onAutoLayout={handleAutoLayout}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
         onExportCsv={handleExportCsv}
+        onExportXlsx={handleExportXlsx}
+        onExportPptx={handleExportPptx}
         onExportPng={handleExportPng}
         onExportPdf={handleExportPdf}
         onExportJson={() => exportReportJson(report)}
         onImportJsonClick={() => jsonFileInputRef.current?.click()}
+        onOpenWorkspaceClick={() => setWorkspaceModalOpen(true)}
       />
+
+      {sharedView && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-indigo-200 bg-indigo-50 px-4 py-2 text-xs text-indigo-900 dark:border-indigo-900 dark:bg-indigo-950/60 dark:text-indigo-100"
+        >
+          <div className="flex items-center gap-2">
+            <Lock className="h-3.5 w-3.5 shrink-0 text-indigo-600 dark:text-indigo-300" />
+            <span>
+              <strong>Shared read-only link</strong> — viewing{' '}
+              <span className="font-medium">{sharedView.title}</span>
+              {sharedView.label ? ` (${sharedView.label})` : ''}. Interactive filtering and exports remain enabled; edits are locked.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={handleExitSharedView}
+            className="rounded-md border border-indigo-300 bg-white px-2.5 py-1 text-[11px] font-medium text-indigo-700 transition-colors hover:bg-indigo-100 dark:border-indigo-700 dark:bg-indigo-900/50 dark:text-indigo-200 dark:hover:bg-indigo-900"
+          >
+            Exit shared view
+          </button>
+        </div>
+      )}
+
+      {importState && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="border-b border-blue-200 bg-blue-50/90 px-4 py-2.5 dark:border-blue-900 dark:bg-blue-950/50"
+        >
+          <div className="mx-auto flex max-w-5xl flex-col gap-1.5">
+            <div className="flex items-center justify-between gap-3 text-xs font-medium text-blue-900 dark:text-blue-100">
+              <span className="truncate">
+                Importing <span className="font-semibold">{importState.fileName}</span>
+                {importState.progress.message ? ` — ${importState.progress.message}` : ''}
+              </span>
+              <span className="shrink-0 font-mono tabular-nums">
+                {Math.round(importState.progress.percent)}%
+              </span>
+            </div>
+            <div
+              role="progressbar"
+              aria-label={`Import progress for ${importState.fileName}`}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.round(importState.progress.percent)}
+              className="h-1.5 w-full overflow-hidden rounded-full bg-blue-200 dark:bg-blue-900"
+            >
+              <div
+                className="h-full rounded-full bg-blue-600 transition-[width] duration-150 motion-reduce:transition-none dark:bg-blue-400"
+                style={{
+                  width: `${Math.max(4, Math.min(100, importState.progress.percent))}%`,
+                }}
+              />
+            </div>
+          </div>
+        </div>
+      )}
 
       {errorMessage && (
         <div
@@ -1077,21 +2565,43 @@ export default function App() {
         <FieldsPanel
           datasetName={activeDatasetName}
           columns={activeColumns}
+          measures={activeMeasures}
           rowCount={activeRows.length}
           onQuickAddField={handleQuickAddField}
+          onQuickAddMeasure={handleQuickAddMeasure}
           onUploadClick={() => dataFileInputRef.current?.click()}
           onLoadSample={handleLoadSample}
         />
 
-        {activeTab === 'data' ? (
+        {!isReadOnly && activeTab === 'data' ? (
           <DataTab
             datasetName={activeDatasetName}
             columns={activeColumns}
             rows={activeRows}
+            cleaningSteps={activeCleaningSteps}
+            onApplyCleaningStep={handleApplyCleaningStep}
+            onMoveCleaningStep={handleMoveCleaningStep}
+            onRemoveCleaningStep={handleRemoveCleaningStep}
+            onClearCleaningSteps={handleClearCleaningSteps}
             onRenameColumn={handleRenameColumn}
             onChangeColumnType={handleChangeColumnType}
             onRemoveColumn={handleRemoveColumn}
             onReplaceValues={handleReplaceValues}
+            onUploadClick={() => dataFileInputRef.current?.click()}
+            onLoadSample={handleLoadSample}
+          />
+        ) : !isReadOnly && activeTab === 'model' ? (
+          <ModelTab
+            datasets={modelDatasets}
+            activePageId={activePage.id}
+            relationships={activeRelationships}
+            onAddRelationship={handleAddRelationship}
+            onRemoveRelationship={handleRemoveRelationship}
+            onSaveCalculatedColumn={handleSaveCalculatedColumn}
+            onDeleteCalculatedColumn={handleDeleteCalculatedColumn}
+            onSaveMeasure={handleSaveMeasure}
+            onDeleteMeasure={handleDeleteMeasure}
+            onExecuteJoin={handleExecuteJoin}
             onUploadClick={() => dataFileInputRef.current?.click()}
             onLoadSample={handleLoadSample}
           />
@@ -1102,24 +2612,46 @@ export default function App() {
             rows={filteredRowsList}
             totalRowsCount={activeRows.length}
             isFiltered={activePageFilters.length > 0}
-            onAddVisualFromInsight={handleAddVisual}
+            onAddVisualFromInsight={isReadOnly ? () => {} : handleAddVisual}
             onUploadClick={() => dataFileInputRef.current?.click()}
             onLoadSample={handleLoadSample}
           />
         ) : (
           <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
             {hasData && (
-              <FilterBar
-                filters={activePageFilters}
-                columns={activeColumns}
-                totalRows={activeRows.length}
-                filteredRowsCount={filteredRowCount}
-                onRemoveFilterValue={handleRemoveFilterValue}
-                onToggleFilterGlobal={handleToggleFilterGlobal}
-                onToggleAllGlobal={handleToggleAllGlobal}
-                onClearAll={handleClearAllFilters}
-                onRunTrendAnalysis={handleRunTrendAnalysis}
-              />
+              <>
+                <FilterBar
+                  filters={activePageFilters}
+                  columns={activeColumns}
+                  rows={activeRows}
+                  totalRows={activeRows.length}
+                  filteredRowsCount={filteredRowCount}
+                  snapshotsCount={(report.snapshots ?? []).length}
+                  onToggleFilterValue={(field, value) =>
+                    handleToggleFilter(`filterbar:${field}`, field, 'full', value)
+                  }
+                  onApplyRelativeDateFilter={handleApplyRelativeDateFilter}
+                  onRemoveFilterValue={handleRemoveFilterValue}
+                  onToggleFilterGlobal={handleToggleFilterGlobal}
+                  onToggleAllGlobal={handleToggleAllGlobal}
+                  onClearAll={handleClearAllFilters}
+                  onOpenSnapshots={() => setSnapshotsDrawerOpen(true)}
+                  onRunTrendAnalysis={handleRunTrendAnalysis}
+                />
+                {!isReadOnly && (
+                  <AskDataBar
+                    columns={activeColumns}
+                    isLoading={askDataLoading}
+                    error={askDataError}
+                    lastExplanation={askDataExplanation}
+                    onSubmitQuestion={handleAskDataQuestion}
+                    onDismissFeedback={() => {
+                      setAskDataError(null);
+                      setAskDataExplanation(null);
+                    }}
+                  />
+                )}
+              </>
             )}
 
             {/* Center canvas + Right settings split */}
@@ -1169,100 +2701,137 @@ export default function App() {
                         This page is empty
                       </h2>
                       <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
-                        Add a KPI card, chart, table, or slicer, or click any field in the left panel to begin.
+                        {isReadOnly
+                          ? 'No visuals were configured on this page.'
+                          : 'Add a KPI card, chart, table, or slicer, or click any field in the left panel to begin.'}
                       </p>
-                      <button
-                        type="button"
-                        onClick={() => setAddModalConfig({ open: true })}
-                        className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-medium text-white hover:bg-blue-700"
-                      >
-                        <Plus className="h-3.5 w-3.5" />
-                        Add visual
-                      </button>
+                      {!isReadOnly && (
+                        <button
+                          type="button"
+                          onClick={() => setAddModalConfig({ open: true })}
+                          className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-medium text-white hover:bg-blue-700"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                          Add visual
+                        </button>
+                      )}
                     </div>
                   </div>
                 ) : (
                   <div
-                    ref={canvasGridRef}
-                    onDragOver={handleGridDragOver}
-                    onDrop={handleDropOnGrid}
-                    className="relative grid grid-flow-dense grid-cols-12 gap-4 rounded-xl p-1"
+                    style={
+                      zoomScale !== 1 && gridHeight > 0
+                        ? { height: `${Math.ceil(gridHeight * zoomScale)}px` }
+                        : undefined
+                    }
+                    className="relative w-full"
                   >
-                    {draggedVisual && dragSnapColStart !== null && (
-                      <>
-                        <div
-                          aria-hidden="true"
-                          className="pointer-events-none absolute inset-0 z-10 hidden grid-cols-12 gap-4 p-1 lg:grid"
-                        >
-                          {Array.from({ length: GRID_COLUMNS }, (_, idx) => (
+                    <div
+                      style={
+                        zoomScale !== 1
+                          ? {
+                              width: `${(100 / zoomScale).toFixed(4)}%`,
+                              transform: `scale(${zoomScale})`,
+                              transformOrigin: 'top left',
+                            }
+                          : undefined
+                      }
+                    >
+                      <div
+                        ref={canvasGridRef}
+                        onDragOver={handleGridDragOver}
+                        onDrop={handleDropOnGrid}
+                        className="relative grid grid-flow-dense grid-cols-12 gap-4 rounded-xl p-1"
+                      >
+                        {draggedVisual && dragSnapColStart !== null && (
+                          <>
                             <div
-                              key={idx}
-                              className="h-full rounded-lg border border-dashed border-slate-300/70 bg-slate-200/15 dark:border-slate-700/70 dark:bg-slate-800/20"
-                            />
-                          ))}
-                        </div>
-                        <div
-                          aria-hidden="true"
-                          className="pointer-events-none absolute inset-0 z-20 hidden grid-cols-12 gap-4 p-1 lg:grid"
-                        >
-                          <div
-                            className="flex h-full items-start justify-center rounded-xl border-2 border-dashed border-blue-500 bg-blue-500/10 pt-2 transition-all duration-75 dark:border-blue-400 dark:bg-blue-400/10"
-                            style={{
-                              gridColumn: `${dragSnapColStart} / span ${draggedVisual.colSpan}`,
-                            }}
-                          >
-                            <span className="rounded bg-blue-600 px-2 py-0.5 font-mono text-[11px] font-medium text-white shadow-xs tabular-nums dark:bg-blue-500">
-                              Col {dragSnapColStart} · {draggedVisual.colSpan} cols
-                            </span>
-                          </div>
-                        </div>
-                      </>
-                    )}
-                    {activePage.visuals.map((visual, index) => (
-                      <VisualCard
-                        key={`${activePage.id}-${visual.id}`}
-                        visual={visual}
-                        columns={activeColumns}
-                        rows={activeRows}
-                        filters={activePageFilters}
-                        slicerVisualIds={slicerVisualIds}
-                        isSelected={selectedVisualId === visual.id}
-                        isDark={isDark}
-                        gridContainerWidth={gridWidth}
-                        onSelect={setSelectedVisualId}
-                        onUpdate={handleUpdateVisual}
-                        onRemove={handleRemoveVisual}
-                        onToggleFilter={handleToggleFilter}
-                        onClearVisualFilter={handleClearVisualFilter}
-                        onDragStartCard={handleDragStartCard}
-                        onDropOnCard={handleDropOnCard}
-                        isDragTarget={
-                          dragOverVisualId === visual.id &&
-                          draggedVisualId !== null &&
-                          draggedVisualId !== visual.id
-                        }
-                        isBeingDragged={draggedVisualId === visual.id}
-                        entranceDelayMs={Math.min(index, 5) * 25}
-                        onDragEnterCard={setDragOverVisualId}
-                      />
-                    ))}
+                              aria-hidden="true"
+                              className="pointer-events-none absolute inset-0 z-10 hidden grid-cols-12 gap-4 p-1 lg:grid"
+                            >
+                              {Array.from({ length: GRID_COLUMNS }, (_, idx) => (
+                                <div
+                                  key={idx}
+                                  className="h-full rounded-lg border border-dashed border-slate-300/70 bg-slate-200/15 dark:border-slate-700/70 dark:bg-slate-800/20"
+                                />
+                              ))}
+                            </div>
+                            <div
+                              aria-hidden="true"
+                              className="pointer-events-none absolute inset-0 z-20 hidden grid-cols-12 gap-4 p-1 lg:grid"
+                            >
+                              <div
+                                className="flex h-full items-start justify-center rounded-xl border-2 border-dashed border-blue-500 bg-blue-500/10 pt-2 transition-all duration-75 dark:border-blue-400 dark:bg-blue-400/10"
+                                style={{
+                                  gridColumn: `${dragSnapColStart} / span ${draggedVisual.colSpan}`,
+                                }}
+                              >
+                                <span className="rounded bg-blue-600 px-2 py-0.5 font-mono text-[11px] font-medium text-white shadow-xs tabular-nums dark:bg-blue-500">
+                                  Col {dragSnapColStart} · {draggedVisual.colSpan} cols
+                                </span>
+                              </div>
+                            </div>
+                          </>
+                        )}
+                        {activePage.visuals.map((visual, index) => (
+                          <VisualCard
+                            key={`${activePage.id}-${visual.id}`}
+                            visual={visual}
+                            datasetKey={activeDatasetKey}
+                            columns={activeColumns}
+                            measures={activeMeasures}
+                            rows={activeRows}
+                            filters={activePageFilters}
+                            columnFormats={report.columnFormats ?? {}}
+                            slicerVisualIds={slicerVisualIds}
+                            isSelected={selectedVisualId === visual.id}
+                            isDark={isDark}
+                            isReadOnly={isReadOnly}
+                            gridContainerWidth={gridWidth}
+                            zoomScale={zoomScale}
+                            onSelect={setSelectedVisualId}
+                            onUpdate={handleUpdateVisual}
+                            onMoveOrder={handleMoveVisualOrder}
+                            onRemove={handleRemoveVisual}
+                            onToggleFilter={handleToggleFilter}
+                            onClearVisualFilter={handleClearVisualFilter}
+                            onDragStartCard={handleDragStartCard}
+                            onDropOnCard={handleDropOnCard}
+                            isDragTarget={
+                              dragOverVisualId === visual.id &&
+                              draggedVisualId !== null &&
+                              draggedVisualId !== visual.id
+                            }
+                            isBeingDragged={draggedVisualId === visual.id}
+                            entranceDelayMs={Math.min(index, 5) * 25}
+                            onDragEnterCard={setDragOverVisualId}
+                          />
+                        ))}
+                      </div>
+                    </div>
                   </div>
                 )}
               </main>
 
-              <SettingsPanel
-                selectedVisual={selectedVisual}
-                columns={activeColumns}
-                onUpdateVisual={handleUpdateVisual}
-                onQuickCreateVisual={handleQuickCreateVisual}
-                onDuplicateVisual={handleDuplicateVisual}
-              />
+              {!isReadOnly && (
+                <SettingsPanel
+                  selectedVisual={selectedVisual}
+                  columns={activeColumns}
+                  measures={activeMeasures}
+                  columnFormats={report.columnFormats ?? {}}
+                  onUpdateColumnFormat={handleUpdateColumnFormat}
+                  onUpdateVisual={handleUpdateVisual}
+                  onQuickCreateVisual={handleQuickCreateVisual}
+                  onDuplicateVisual={handleDuplicateVisual}
+                />
+              )}
             </div>
 
             {hasData && (
               <PageTabs
                 pages={report.pages}
                 activePageId={activePage.id}
+                isReadOnly={isReadOnly}
                 onSelectPage={(id) => {
                   setReport((prev) => ({ ...prev, activePageId: id }));
                   setSelectedVisualId(null);
@@ -1276,14 +2845,30 @@ export default function App() {
         )}
       </div>
 
-      {addModalConfig.open && hasData && (
+      {!isReadOnly && addModalConfig.open && hasData && (
         <AddVisualModal
           columns={activeColumns}
+          measures={activeMeasures}
           initialType={addModalConfig.initialType}
           initialCategoryField={addModalConfig.initialCategoryField}
           initialValueField={addModalConfig.initialValueField}
           onClose={() => setAddModalConfig({ open: false })}
           onAdd={handleAddVisual}
+        />
+      )}
+
+      {dataPreviewOpen && hasData && (
+        <DataPreviewModal
+          datasetName={activeDatasetName}
+          columns={activeColumns}
+          rows={activeRows}
+          onClose={() => setDataPreviewOpen(false)}
+          onCreateVisual={() => {
+            setDataPreviewOpen(false);
+            if (!isReadOnly) {
+              setAddModalConfig({ open: true });
+            }
+          }}
         />
       )}
 
@@ -1301,6 +2886,79 @@ export default function App() {
         onClose={() => setTrendDrawerOpen(false)}
         onRunAnalysis={handleRunTrendAnalysis}
       />
+
+      <SnapshotsDrawer
+        isOpen={snapshotsDrawerOpen}
+        isReadOnly={isReadOnly}
+        snapshots={report.snapshots ?? []}
+        activeFilterCount={activePageFilters.length}
+        activePageName={activePage.name}
+        pageNameById={Object.fromEntries(report.pages.map((p) => [p.id, p.name]))}
+        onClose={() => setSnapshotsDrawerOpen(false)}
+        onCreateSnapshot={handleCreateSnapshot}
+        onApplySnapshot={handleApplySnapshot}
+        onRefreshSnapshot={handleRefreshSnapshot}
+        onDeleteSnapshot={handleDeleteSnapshot}
+      />
+
+      <WorkspaceCloudModal
+        isOpen={workspaceModalOpen}
+        authUser={authUser}
+        authToken={authToken}
+        currentReportId={cloudReportId}
+        currentReport={report}
+        activeDatasetName={activeDatasetName}
+        activeColumns={activeColumns}
+        activeRows={activeRows}
+        hasData={hasData}
+        onClose={() => setWorkspaceModalOpen(false)}
+        onAuthenticated={(user, token) => {
+          setAuthUser(user);
+          setAuthToken(token);
+        }}
+        onSignOut={() => {
+          if (authToken) {
+            void logoutSession(authToken);
+          }
+          setAuthUser(null);
+          setAuthToken(null);
+          setCloudReportId(null);
+        }}
+        onLoadedCloudReport={(reportId, doc) => {
+          if (isReadOnly) return;
+          userMutatedBeforeHydrationRef.current = true;
+          setCloudReportId(reportId);
+          setReport(doc);
+          setUndoHistory(EMPTY_UNDO_HISTORY);
+          setSelectedVisualId(null);
+          setActiveTab('report');
+          setWorkspaceModalOpen(false);
+        }}
+        onLoadedCloudDataset={(name, columns, rows) => {
+          if (isReadOnly) return;
+          userMutatedBeforeHydrationRef.current = true;
+          const starterVisuals = buildStarterVisuals(columns);
+          const pageId = `page_${Date.now()}`;
+          setReport({
+            version: 1,
+            datasetName: name,
+            columns,
+            rows,
+            pages: [{ id: pageId, name: 'Page 1', visuals: starterVisuals }],
+            activePageId: pageId,
+            filters: [],
+            columnFormats: {},
+            snapshots: [],
+          });
+          setCloudReportId(null);
+          setUndoHistory(EMPTY_UNDO_HISTORY);
+          setSelectedVisualId(starterVisuals[1]?.id ?? null);
+          setActiveTab('report');
+          setWorkspaceModalOpen(false);
+        }}
+        onLinkedReportIdChange={setCloudReportId}
+      />
     </div>
+    </RechartsThemeProvider>
   );
 }

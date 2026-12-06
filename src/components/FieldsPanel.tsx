@@ -1,13 +1,15 @@
-import { Plus, Search } from 'lucide-react';
+import { Plus, Search, Sigma } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import { ColumnSchema } from '../types/bi';
+import { ColumnSchema, MeasureDef } from '../types/bi';
 import { FieldIcon } from './FieldIcon';
 
 interface FieldsPanelProps {
   datasetName: string;
   columns: ColumnSchema[];
+  measures?: MeasureDef[];
   rowCount: number;
   onQuickAddField: (column: ColumnSchema) => void;
+  onQuickAddMeasure?: (measure: MeasureDef) => void;
   onUploadClick: () => void;
   onLoadSample: () => void;
 }
@@ -15,8 +17,10 @@ interface FieldsPanelProps {
 export function FieldsPanel({
   datasetName,
   columns,
+  measures = [],
   rowCount,
   onQuickAddField,
+  onQuickAddMeasure,
   onUploadClick,
   onLoadSample,
 }: FieldsPanelProps) {
@@ -27,6 +31,12 @@ export function FieldsPanel({
     if (!q) return columns;
     return columns.filter((col) => col.name.toLowerCase().includes(q));
   }, [columns, query]);
+
+  const filteredMeasures = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return measures;
+    return measures.filter((m) => m.name.toLowerCase().includes(q));
+  }, [measures, query]);
 
   return (
     <aside
@@ -40,7 +50,7 @@ export function FieldsPanel({
           </h2>
           {columns.length > 0 && (
             <span className="text-xs text-slate-500 tabular-nums dark:text-slate-400">
-              {columns.length}
+              {columns.length + measures.length}
             </span>
           )}
         </div>
@@ -72,34 +82,69 @@ export function FieldsPanel({
           </div>
 
           <div className="scrollbar-thin flex-1 overflow-y-auto px-2 py-2">
-            {filteredColumns.length === 0 ? (
+            {filteredColumns.length === 0 && filteredMeasures.length === 0 ? (
               <p className="px-2 py-4 text-center text-xs text-slate-500 dark:text-slate-400">
                 No fields match “{query}”.
               </p>
             ) : (
-              <ul className="space-y-0.5" role="list">
-                {filteredColumns.map((col) => (
-                  <li key={col.id}>
-                    <button
-                      type="button"
-                      onClick={() => onQuickAddField(col)}
-                      title={`Add a visual using ${col.name}`}
-                      className="group flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100"
-                    >
-                      <span className="flex min-w-0 items-center gap-2">
-                        <FieldIcon type={col.type} />
-                        <span className="truncate">{col.name}</span>
-                      </span>
-                      <span className="flex shrink-0 items-center gap-1.5">
-                        <span className="text-[11px] font-normal text-slate-400 capitalize dark:text-slate-500">
-                          {col.type}
-                        </span>
-                        <Plus className="h-3.5 w-3.5 text-slate-400 opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100 dark:text-slate-500" />
-                      </span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
+              <div className="space-y-3">
+                {filteredMeasures.length > 0 && (
+                  <div>
+                    <div className="px-2.5 pb-1 text-[10px] font-semibold tracking-wider text-slate-400 uppercase dark:text-slate-500">
+                      Measures
+                    </div>
+                    <ul className="space-y-0.5" role="list">
+                      {filteredMeasures.map((m) => (
+                        <li key={m.id}>
+                          <button
+                            type="button"
+                            onClick={() => onQuickAddMeasure?.(m)}
+                            title={`Add a visual using measure ${m.name}`}
+                            className="group flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-xs font-medium text-blue-700 transition-colors hover:bg-blue-50 dark:text-blue-300 dark:hover:bg-blue-950/50"
+                          >
+                            <span className="flex min-w-0 items-center gap-2">
+                              <Sigma className="h-3.5 w-3.5 shrink-0" />
+                              <span className="truncate">{m.name}</span>
+                            </span>
+                            <span className="flex shrink-0 items-center gap-1.5">
+                              <span className="font-mono text-[10px] font-normal opacity-75">
+                                calc
+                              </span>
+                              <Plus className="h-3.5 w-3.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" />
+                            </span>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {filteredColumns.length > 0 && (
+                  <ul className="space-y-0.5" role="list">
+                    {filteredColumns.map((col) => (
+                      <li key={col.id}>
+                        <button
+                          type="button"
+                          onClick={() => onQuickAddField(col)}
+                          title={`Add a visual using ${col.name}`}
+                          className="group flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+                        >
+                          <span className="flex min-w-0 items-center gap-2">
+                            <FieldIcon type={col.type} />
+                            <span className="truncate">{col.name}</span>
+                          </span>
+                          <span className="flex shrink-0 items-center gap-1.5">
+                            <span className="text-[11px] font-normal text-slate-400 capitalize dark:text-slate-500">
+                              {col.isCalculated ? 'fx' : col.type}
+                            </span>
+                            <Plus className="h-3.5 w-3.5 text-slate-400 opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100 dark:text-slate-500" />
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
             )}
           </div>
         </>

@@ -9,7 +9,13 @@ import {
   Upload,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { ColumnSchema, DataRow, VisualConfig } from '../types/bi';
+import {
+  ColumnSchema,
+  DataRow,
+  VisualConfig,
+  isCategoricalColumnType,
+  isNumericColumnType,
+} from '../types/bi';
 import { formatMetricValue } from '../utils/aggregator';
 import {
   DetectedSalesColumns,
@@ -67,11 +73,11 @@ export function InsightsTab({
   }, [columns, autoDetected]);
 
   const numericColumns = useMemo(
-    () => columns.filter((c) => c.type === 'number'),
+    () => columns.filter((c) => isNumericColumnType(c.type)),
     [columns]
   );
   const categoryColumns = useMemo(
-    () => columns.filter((c) => c.type === 'text'),
+    () => columns.filter((c) => isCategoricalColumnType(c.type)),
     [columns]
   );
   const dateColumns = useMemo(

@@ -1,0 +1,182 @@
+================================================================================
+MINI BI — APPLICATION ARCHITECTURE & IMPLEMENTATION SUMMARY
+Prepared For: Team Leader (Technical Review & Improvement Recommendations)
+Date: December 5, 2026
+================================================================================
+
+1. EXECUTIVE OVERVIEW
+--------------------------------------------------------------------------------
+Mini BI is a full-stack, browser-based business intelligence dashboard builder
+designed for uploading, exploring, visualizing, and analyzing CSV and Excel
+datasets. Built with React 19, TypeScript, Tailwind CSS v4, Recharts 3, and an
+Express backend server, the application provides an interactive Power BI-style
+report canvas alongside data inspection tools and server-side AI trend analysis
+via the Gemini API.
+
+2. TECHNOLOGY STACK & RUNTIME ARCHITECTURE
+--------------------------------------------------------------------------------
+- Frontend Framework : React 19 + TypeScript + Vite 8
+- Styling            : Tailwind CSS v4 (@tailwindcss/vite) with dark/light theme
+- Charting Library   : Recharts 3 (BarChart, LineChart, PieChart, ReferenceLine)
+- Icons              : Lucide React
+- File Parsing       : PapaParse (CSV/TSV) + SheetJS / xlsx (XLS/XLSX)
+- Export Utilities   : html-to-image (PNG), jsPDF (PDF), UTF-8 CSV, Report JSON
+- Backend Server     : Express (server.ts) on port 3000 serving Vite in dev and
+                       static dist/ assets in production, plus API routes
+- AI Integration     : @google/genai SDK (server-side only via /api/trend-analysis)
+- Persistence        : Client-side localStorage persistence for reports & theme,
+                       plus JSON report export/import for portability
+
+3. CORE FEATURES & IMPLEMENTATIONS COMPLETED
+--------------------------------------------------------------------------------
+
+A. Data Ingestion, Multi-Dataset Pages & Preview
+  - File Upload & Sample Data (src/utils/dataParser.ts, src/utils/sampleData.ts):
+    Supports CSV, TSV, TXT, XLS, and XLSX uploads with automatic column schema
+    inference (number, date, text). Also ships with a prebuilt sample sales
+    dataset so users can explore immediately.
+  - Append as New Page / Dataset ("Import CSV/Excel" in TopToolbar.tsx):
+    Users can import additional CSV/Excel files without overwriting existing
+    work. Imported files append as a new ReportPage containing page-scoped
+    datasetName, columns, rows, and auto-generated starter visuals.
+  - Data Preview Modal (src/components/DataPreviewModal.tsx):
+    Accessible from the TopToolbar ("Data Preview" button) whenever data is
+    loaded. Renders the first 10 rows in a clean, scrollable table with column
+    type labels, row indices, empty-cell placeholders, Escape/backdrop close,
+    and a direct "Add visual" action so users can verify schema and values
+    before building charts.
+  - Data Tab & Cleaning Tools (src/components/DataTab.tsx):
+    Full tabular view with column renaming, type inspection, and data cleanup.
+
+B. Interactive Report Canvas & Layout Management
+  - 12-Column Responsive Grid & Grid Snapping (src/utils/gridSnapping.ts,
+    src/App.tsx, src/components/VisualCard.tsx):
+    Visual cards support drag-and-drop reordering and horizontal column snapping
+    across a 12-column desktop grid with live dashed column drop previews, as
+    well as bottom-right pointer drag resizing for colSpan (3, 4, 6, 8, 9, 12)
+    and height (160px–560px).
+  - Entrance Animations (src/index.css, src/components/VisualCard.tsx):
+    Visual cards play a staggered fade-in + subtle scale-up entrance animation
+    when newly added or when switching report pages, respecting
+    prefers-reduced-motion.
+  - Card Styling & Opacity (src/components/SettingsPanel.tsx, VisualCard.tsx):
+    Includes 7 curated color themes (Cobalt blue, Forest emerald, Warm amber,
+    Deep indigo, Sunset orange, Crimson rose, Balanced multi) and a dynamic
+    "Background opacity" slider (0%–100%) adjusting card background RGBA alpha
+    for light and dark themes while keeping chart content crisp.
+  - Multi-Page Report Navigation (src/components/PageTabs.tsx):
+    Supports creating, switching, renaming, and deleting report pages.
+
+C. Visual Types & Interactive Cross-Filter Highlighting
+  - Supported Visual Types (src/components/VisualCard.tsx, AddVisualModal.tsx):
+    1. KPI Card (aggregated metric + record count)
+    2. Column Chart (vertical bars)
+    3. Bar Chart (horizontal bars, top 15 items)
+    4. Line Chart (time-series / sequential trends)
+    5. Pie / Donut Chart (interactive slices + scrollable legend)
+    6. Summary Table (category, aggregated value, % share)
+    7. Interactive Slicer (searchable checkbox list with counts)
+  - Aggregations & Sorting (src/utils/aggregator.ts):
+    Supports Sum, Average, Count, Min, and Max aggregations; date hierarchy
+    bucketing (Year, Quarter, Month, Full date); and sorting by value desc/asc
+    or label/date asc.
+  - Cross-Filtering & Automatic Highlighting State (VisualCard.tsx, App.tsx):
+    Clicking any data point (bar, slice, line point, or table row) creates a
+    cross-filter and automatically highlights corresponding data points across
+    all other visuals on the active page:
+      * Column & Bar Charts render proportional stacked highlights for sum/count
+        (full-opacity matching subset + dimmed baseline remainder) and dim
+        non-matching bars.
+      * Line Charts render a dimmed baseline series behind the highlighted
+        cross-filtered series and points (using null gaps so non-matching
+        periods do not drop falsely to zero).
+      * Pie Charts, Tables, and Slicers highlight matching categories/items and
+        dim non-matching items while preserving context.
+      * Tooltips and KPI cards display both highlighted subset values and
+        baseline totals when cross-highlighting is active.
+  - Page-Scoped vs. Global Filters (src/components/FilterBar.tsx, App.tsx):
+    Filter chips can be scoped to the current page or promoted to Global scope
+    (per-chip globe toggle or master "Global" switch) to apply across pages.
+
+D. Line Chart Customization Suite (.settings-panel-line-chart-options)
+  Inside SettingsPanel.tsx, Line chart visuals provide dedicated controls:
+  - Color Theme Palette Dropdown (#vis-line-palette-select)
+  - Independent Axis Visibility Checkboxes ("Show X axis", "Show Y axis")
+  - Y-Axis Numeric Formatting Dropdown (#vis-yaxis-format-select):
+    Supports None, Currency ($), Percentage (%), and Compact (K/M) via Intl
+    number formatting in Recharts YAxis tickFormatter.
+  - Grid Lines Toggle Switch ("Show grid lines")
+  - Data Points Toggle Switch ("Show data points" controlling Recharts dot prop)
+  - Legend Toggle Switch ("Show legend")
+  - Tooltip Toggle Switch ("Show tooltip" conditionally rendering Tooltip)
+  - Trend Line Toggle Switch & Regression Type Dropdown ("Trend line" +
+    Linear, Exponential, and Polynomial 2nd-degree OLS regression curves)
+  - Trendline Label Controls ("Show trendline label" checkbox + custom text
+    input, defaulting to the computed regression formula on ReferenceLine)
+  - Seasonality Detection Toggle Switch ("Seasonality Detection" flag passed
+    to the AI trend analysis endpoint)
+  - "Reset to defaults" button restoring all visual and line chart settings.
+
+E. AI Trend Analysis & Export Capabilities
+  - Server-Side Gemini Trend Analysis (server.ts, src/utils/trendAnalysisClient.ts,
+    src/components/TrendInsightsDrawer.tsx):
+    The backend /api/trend-analysis endpoint validates the filtered dataset
+    summary, enforces server-side GEMINI_API_KEY handling, respects the
+    seasonalityDetection flag in the Gemini prompt and system instruction, and
+    returns structured JSON (headline, directional trends, actionable insights,
+    and follow-up questions) rendered in a slide-over Insights drawer with
+    stale-filter detection.
+  - Rule-Based Sales Insights Tab (src/components/InsightsTab.tsx,
+    src/utils/salesInsights.ts):
+    Dedicated Insights tab providing automated metric diagnostics and one-click
+    recommended visuals.
+  - Export Options (src/utils/exporters.ts, TopToolbar.tsx):
+    * "Export to CSV": Exports currently filtered rows as UTF-8 BOM CSV.
+    * "Export page as PNG" / "Export page as PDF"
+    * "Export report (.json)" / "Import report (.json)"
+
+4. KEY SOURCE FILES REFERENCE
+--------------------------------------------------------------------------------
+- server.ts                            Express server + Gemini /api/trend-analysis
+- src/types/bi.ts                      Core TypeScript domain models & configs
+- src/App.tsx                          Top-level report state, pages, filters, D&D
+- src/components/TopToolbar.tsx        Navigation tabs, file import, preview, export
+- src/components/DataPreviewModal.tsx  First-10-rows modal verification table
+- src/components/FilterBar.tsx         Active filter chips, global toggles, AI trigger
+- src/components/FieldsPanel.tsx       Schema explorer & quick visual creation
+- src/components/VisualCard.tsx        Chart rendering, cross-highlighting, D&D/resize
+- src/components/SettingsPanel.tsx     Visual & Line chart configuration panel
+- src/components/AddVisualModal.tsx    Modal wizard for creating new visuals
+- src/components/DataTab.tsx           Tabular data view & column cleaning
+- src/components/InsightsTab.tsx       Automated sales diagnostics & recommendations
+- src/components/TrendInsightsDrawer.tsx Slide-over Gemini trend & seasonality drawer
+- src/utils/aggregator.ts              Filtering, grouping, date bucketing, formatting
+- src/utils/dataParser.ts              CSV/Excel parsing & schema type inference
+- src/utils/exporters.ts               CSV, PNG, PDF, and JSON export/import helpers
+- src/utils/gridSnapping.ts            12-column drag-snap coordinate calculations
+- src/utils/palettes.ts                Color palette definitions
+- src/utils/trendAnalysisClient.ts     Client summary builder for /api/trend-analysis
+
+5. VERIFICATION STATUS
+--------------------------------------------------------------------------------
+- TypeScript static check (npm run lint / tsc --noEmit): Passing with 0 errors.
+- Production Vite build (npm run build): Succeeding cleanly.
+
+6. SUGGESTED AREAS FOR TEAM LEADER REVIEW & NEXT ITERATIONS
+--------------------------------------------------------------------------------
+To support future planning and review suggestions, here are high-impact areas
+where architectural or product enhancements could be considered next:
+1. Undo / Redo History Stack: Adding state history for layout moves, resizes,
+   and visual deletions to improve editing safety.
+2. Backend / Database Persistence: Moving beyond localStorage (which has ~5MB
+   browser quota limits for large CSV/Excel datasets) to server/cloud storage
+   for sharing live dashboards across teams.
+3. Cross-Dataset Joins / Relationships: Currently each appended CSV/Excel page
+   is self-contained; adding a data model view for joining tables by key columns
+   would unlock multi-table analytics.
+4. Automated Test Suite: Introducing Vitest unit tests for aggregator.ts,
+   regression math (linear/exponential/polynomial), and gridSnapping.ts, plus
+   Playwright end-to-end tests for cross-filtering and modal workflows.
+5. Accessibility & Keyboard Grid Navigation: Keyboard shortcuts for moving and
+   resizing selected cards on the 12-column grid as an alternative to pointer drag.
+================================================================================

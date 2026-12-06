@@ -1,15 +1,47 @@
-export type ColumnType = 'number' | 'date' | 'text';
+export type ColumnType =
+  | 'number'
+  | 'currency'
+  | 'percentage'
+  | 'date'
+  | 'boolean'
+  | 'id'
+  | 'text';
+
+export function isNumericColumnType(type: ColumnType): boolean {
+  return type === 'number' || type === 'currency' || type === 'percentage';
+}
+
+export function isCategoricalColumnType(type: ColumnType): boolean {
+  return type === 'text' || type === 'boolean' || type === 'id';
+}
 
 export interface ColumnSchema {
   id: string;
   name: string;
   type: ColumnType;
+  isCalculated?: boolean;
+  expression?: string;
 }
 
 export type CellValue = string | number | boolean | null | undefined;
 export type DataRow = Record<string, CellValue>;
 
-export type VisualType = 'kpi' | 'bar' | 'column' | 'line' | 'pie' | 'table' | 'slicer';
+export type VisualType =
+  | 'kpi'
+  | 'bar'
+  | 'column'
+  | 'stacked_column'
+  | 'line'
+  | 'combo'
+  | 'scatter'
+  | 'pie'
+  | 'heatmap'
+  | 'treemap'
+  | 'waterfall'
+  | 'funnel'
+  | 'gauge'
+  | 'table'
+  | 'slicer';
 
 export type AggregationType = 'sum' | 'average' | 'count' | 'min' | 'max';
 
@@ -21,12 +53,20 @@ export type YAxisNumberFormat = 'none' | 'currency' | 'percentage' | 'compact';
 
 export type TrendLineType = 'linear' | 'exponential' | 'polynomial';
 
+export interface VisualDrillPath {
+  year?: string;
+  quarter?: string;
+}
+
 export interface VisualConfig {
   id: string;
   type: VisualType;
   title: string;
   categoryField: string;
+  secondaryCategoryField?: string;
   valueField: string;
+  secondaryValueField?: string;
+  secondaryAggregation?: AggregationType;
   aggregation: AggregationType;
   dateGranularity: DateGranularity;
   colorPalette: string;
@@ -35,6 +75,20 @@ export interface VisualConfig {
   trendLineType?: TrendLineType;
   showTrendLineLabel?: boolean;
   trendLineLabel?: string;
+  showTrendLineSlopeInTooltip?: boolean;
+  showForecast?: boolean;
+  forecastSteps?: number;
+  showConfidenceBand?: boolean;
+  showRegressionStats?: boolean;
+  anomalyDetection?: 'none' | 'zscore' | 'iqr';
+  anomalyThreshold?: number;
+  heatmapMode?: 'matrix' | 'correlation';
+  gaugeTarget?: number;
+  gaugeMin?: number;
+  gaugeMax?: number;
+  enableDrillDown?: boolean;
+  drillPath?: VisualDrillPath;
+  tableConditionalFormatting?: boolean;
   showXAxis?: boolean;
   showYAxis?: boolean;
   yAxisFormat?: YAxisNumberFormat;
@@ -50,6 +104,98 @@ export interface VisualConfig {
   backgroundOpacity?: number; // 0 - 100%
 }
 
+export interface HeatmapAxisItem {
+  key: string;
+  label: string;
+  sortOrder: string;
+}
+
+export interface HeatmapCellDatum {
+  rowKey: string;
+  colKey: string;
+  value: number;
+  baselineValue: number;
+  count: number;
+  baselineCount: number;
+  hasData: boolean;
+  isHighlighted: boolean;
+}
+
+export interface HeatmapMatrixData {
+  rowField: string;
+  colField: string;
+  rowItems: HeatmapAxisItem[];
+  colItems: HeatmapAxisItem[];
+  cells: HeatmapCellDatum[];
+  minValue: number;
+  maxValue: number;
+}
+
+export interface CorrelationMatrixCell {
+  rowField: string;
+  colField: string;
+  r: number | null;
+  pairCount: number;
+}
+
+export interface CorrelationMatrixData {
+  fields: string[];
+  cells: CorrelationMatrixCell[];
+}
+
+export interface StackedSeriesDatum {
+  key: string;
+  label: string;
+  sortOrder: string | number;
+  total: number;
+  count: number;
+  isHighlighted: boolean;
+  values: Record<string, number>;
+}
+
+export interface ComboDatum {
+  key: string;
+  label: string;
+  sortOrder: string | number;
+  barValue: number;
+  lineValue: number;
+  baselineBarValue: number;
+  baselineLineValue: number;
+  count: number;
+  isHighlighted: boolean;
+}
+
+export interface ScatterPointDatum {
+  id: string;
+  key: string;
+  label: string;
+  x: number;
+  y: number;
+  count: number;
+  isHighlighted: boolean;
+}
+
+export interface WaterfallDatum {
+  key: string;
+  label: string;
+  sortOrder: string | number;
+  value: number;
+  base: number;
+  delta: number;
+  runningTotal: number;
+  range: [number, number];
+  isTotal?: boolean;
+  count: number;
+  isHighlighted: boolean;
+}
+
+export type RelativeDatePreset =
+  | 'last_7_days'
+  | 'last_30_days'
+  | 'this_month'
+  | 'this_quarter'
+  | 'ytd';
+
 export interface ActiveFilter {
   id: string;
   sourceVisualId: string;
@@ -58,6 +204,107 @@ export interface ActiveFilter {
   field: string;
   granularity: DateGranularity;
   values: string[];
+  relativePreset?: RelativeDatePreset;
+  anchorDate?: string; // YYYY-MM-DD
+}
+
+export type SnapshotCadence = 'manual' | 'daily' | 'weekly' | 'monthly';
+
+export interface FilterSnapshotBookmark {
+  id: string;
+  name: string;
+  pageId: string;
+  filters: ActiveFilter[];
+  cadence: SnapshotCadence;
+  scheduleLabel?: string;
+  createdAt: string;
+  lastRunAt?: string;
+  rowCountAtCapture?: number;
+  metricPreview?: string;
+}
+
+export type RelationshipCardinality = 'one-to-many';
+
+export interface DatasetRelationship {
+  id: string;
+  fromPageId: string; // "one" side
+  fromColumn: string;
+  toPageId: string; // "many" side
+  toColumn: string;
+  cardinality: RelationshipCardinality;
+}
+
+export type JoinType = 'inner' | 'left' | 'append';
+
+export type MissingFillStrategy = 'custom' | 'forward_fill' | 'mean_or_zero';
+
+export type CleaningStep =
+  | {
+      id: string;
+      type: 'remove_duplicates';
+      columnName?: string; // undefined = all columns
+    }
+  | {
+      id: string;
+      type: 'fill_missing';
+      columnName: string;
+      strategy: MissingFillStrategy;
+      fillValue?: string;
+    }
+  | {
+      id: string;
+      type: 'drop_missing';
+      columnName?: string; // undefined = any column
+    }
+  | {
+      id: string;
+      type: 'find_replace';
+      columnName: string;
+      findText: string;
+      replaceText: string;
+      exactMatch: boolean;
+    }
+  | {
+      id: string;
+      type: 'split_column';
+      columnName: string;
+      delimiter: string;
+      removeOriginal?: boolean;
+    }
+  | {
+      id: string;
+      type: 'change_type';
+      columnName: string;
+      newType: ColumnType;
+    }
+  | {
+      id: string;
+      type: 'trim_whitespace';
+      columnName?: string; // undefined = all text columns
+    }
+  | {
+      id: string;
+      type: 'rename_column';
+      oldName: string;
+      newName: string;
+    }
+  | {
+      id: string;
+      type: 'remove_column';
+      columnName: string;
+    };
+
+export interface CalculatedColumnDef {
+  id: string;
+  name: string;
+  expression: string;
+  type: ColumnType;
+}
+
+export interface MeasureDef {
+  id: string;
+  name: string;
+  expression: string;
 }
 
 export interface ReportPage {
@@ -67,6 +314,18 @@ export interface ReportPage {
   datasetName?: string;
   columns?: ColumnSchema[];
   rows?: DataRow[];
+  rawColumns?: ColumnSchema[];
+  rawRows?: DataRow[];
+  cleaningSteps?: CleaningStep[];
+  calculatedColumns?: CalculatedColumnDef[];
+  measures?: MeasureDef[];
+}
+
+export interface ColumnNumberFormat {
+  decimals?: number;
+  prefix?: string;
+  suffix?: string;
+  compact?: boolean;
 }
 
 export interface ReportDocument {
@@ -74,9 +333,17 @@ export interface ReportDocument {
   datasetName: string;
   columns: ColumnSchema[];
   rows: DataRow[];
+  rawColumns?: ColumnSchema[];
+  rawRows?: DataRow[];
+  cleaningSteps?: CleaningStep[];
+  calculatedColumns?: CalculatedColumnDef[];
+  measures?: MeasureDef[];
+  relationships?: DatasetRelationship[];
   pages: ReportPage[];
   activePageId: string;
   filters: ActiveFilter[];
+  snapshots?: FilterSnapshotBookmark[];
+  columnFormats?: Record<string, ColumnNumberFormat>;
 }
 
 export interface AggregatedDatum {
@@ -85,4 +352,13 @@ export interface AggregatedDatum {
   sortOrder: string | number;
   value: number;
   count: number;
+}
+
+export type ParsePhase = 'reading' | 'parsing' | 'inferring' | 'complete';
+
+export interface ParseProgress {
+  phase: ParsePhase;
+  percent: number;
+  rowsProcessed?: number;
+  message?: string;
 }

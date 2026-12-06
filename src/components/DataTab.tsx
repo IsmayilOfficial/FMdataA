@@ -1,24 +1,91 @@
-import { Check, Replace, SlidersHorizontal, Trash2, Upload } from 'lucide-react';
-import { useMemo, useState } from 'react';
-import { ColumnSchema, ColumnType, DataRow } from '../types/bi';
+import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  Columns2,
+  CopyMinus,
+  Eraser,
+  ListChecks,
+  Replace,
+  SlidersHorizontal,
+  Sparkles,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  CleaningStep,
+  ColumnSchema,
+  ColumnType,
+  DataRow,
+  MissingFillStrategy,
+  isNumericColumnType,
+} from '../types/bi';
+import { describeCleaningStep } from '../utils/dataModeling';
+import { computeVirtualWindow } from '../utils/virtualizer';
 import { FieldIcon } from './FieldIcon';
+
+type CleaningStepDraft =
+  | { type: 'remove_duplicates'; columnName?: string }
+  | {
+      type: 'fill_missing';
+      columnName: string;
+      strategy: MissingFillStrategy;
+      fillValue?: string;
+    }
+  | { type: 'drop_missing'; columnName?: string }
+  | {
+      type: 'find_replace';
+      columnName: string;
+      findText: string;
+      replaceText: string;
+      exactMatch: boolean;
+    }
+  | {
+      type: 'split_column';
+      columnName: string;
+      delimiter: string;
+      removeOriginal?: boolean;
+    }
+  | { type: 'change_type'; columnName: string; newType: ColumnType }
+  | { type: 'trim_whitespace'; columnName?: string }
+  | { type: 'rename_column'; oldName: string; newName: string }
+  | { type: 'remove_column'; columnName: string };
 
 interface DataTabProps {
   datasetName: string;
   columns: ColumnSchema[];
   rows: DataRow[];
+  cleaningSteps: CleaningStep[];
+  onApplyCleaningStep: (step: CleaningStepDraft) => void;
+  onMoveCleaningStep: (stepId: string, direction: 'up' | 'down') => void;
+  onRemoveCleaningStep: (stepId: string) => void;
+  onClearCleaningSteps: () => void;
   onRenameColumn: (columnId: string, newName: string) => void;
   onChangeColumnType: (columnId: string, newType: ColumnType) => void;
   onRemoveColumn: (columnId: string) => void;
-  onReplaceValues: (columnName: string, findText: string, replaceText: string, exactMatch: boolean) => number;
+  onReplaceValues: (
+    columnName: string,
+    findText: string,
+    replaceText: string,
+    exactMatch: boolean
+  ) => number;
   onUploadClick: () => void;
   onLoadSample: () => void;
 }
+
+const DATA_ROW_HEIGHT = 33;
 
 export function DataTab({
   datasetName,
   columns,
   rows,
+  cleaningSteps,
+  onApplyCleaningStep,
+  onMoveCleaningStep,
+  onRemoveCleaningStep,
+  onClearCleaningSteps,
   onRenameColumn,
   onChangeColumnType,
   onRemoveColumn,
@@ -31,6 +98,11 @@ export function DataTab({
   const [editingName, setEditingName] = useState('');
   const [renameError, setRenameError] = useState<string | null>(null);
 
+  // Virtual scroll state
+  const tableScrollRef = useRef<HTMLDivElement>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState(520);
+
   // Replace values form state
   const [replaceCol, setReplaceCol] = useState<string>('');
   const [findValue, setFindValue] = useState('');
@@ -38,23 +110,83 @@ export function DataTab({
   const [exactMatch, setExactMatch] = useState(true);
   const [replaceFeedback, setReplaceFeedback] = useState<string | null>(null);
 
+  // Duplicate & trim state
+  const [dedupCol, setDedupCol] = useState<string>('__all__');
+  const [trimCol, setTrimCol] = useState<string>('__all__');
+
+  // Missing values state
+  const [missingCol, setMissingCol] = useState<string>('__all__');
+  const [missingStrategy, setMissingStrategy] = useState<MissingFillStrategy>('custom');
+  const [missingFillValue, setMissingFillValue] = useState('0');
+
+  // Split column state
+  const [splitCol, setSplitCol] = useState<string>('');
+  const [splitDelimiter, setSplitDelimiter] = useState<string>(',');
+  const [splitRemoveOriginal, setSplitRemoveOriginal] = useState(false);
+
+  useEffect(() => {
+    const el = tableScrollRef.current;
+    if (!el) return;
+    const updateHeight = () => {
+      if (el.clientHeight > 0) setViewportHeight(el.clientHeight);
+    };
+    updateHeight();
+    const observer = new ResizeObserver(updateHeight);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [columns.length]);
+
+  useEffect(() => {
+    if (tableScrollRef.current) {
+      tableScrollRef.current.scrollTop = 0;
+    }
+    setScrollTop(0);
+  }, [datasetName]);
+
+  const virtualWindow = useMemo(
+    () =>
+      computeVirtualWindow({
+        totalCount: rows.length,
+        scrollTop,
+        viewportHeight,
+        rowHeight: DATA_ROW_HEIGHT,
+        overscan: 8,
+      }),
+    [rows.length, scrollTop, viewportHeight]
+  );
+
+  const visibleRows = useMemo(
+    () => rows.slice(virtualWindow.startIndex, virtualWindow.endIndex),
+    [rows, virtualWindow.startIndex, virtualWindow.endIndex]
+  );
+
   const selectedReplaceColumn = useMemo(() => {
     if (replaceCol && columns.some((c) => c.name === replaceCol)) return replaceCol;
     return columns[0]?.name ?? '';
   }, [replaceCol, columns]);
 
-  const previewRows = useMemo(() => rows.slice(0, 100), [rows]);
+  const selectedSplitColumn = useMemo(() => {
+    if (splitCol && columns.some((c) => c.name === splitCol)) return splitCol;
+    return columns.find((c) => c.type === 'text')?.name ?? columns[0]?.name ?? '';
+  }, [splitCol, columns]);
+
+  const selectedMissingFillColumn = useMemo(() => {
+    if (missingCol !== '__all__' && columns.some((c) => c.name === missingCol)) {
+      return missingCol;
+    }
+    return columns[0]?.name ?? '';
+  }, [missingCol, columns]);
 
   const matchingCellCount = useMemo(() => {
     if (!selectedReplaceColumn || findValue === '') return 0;
     let count = 0;
-    for (const row of rows) {
-      const cell = row[selectedReplaceColumn];
+    for (let i = 0; i < rows.length; i++) {
+      const cell = rows[i][selectedReplaceColumn];
       const str = cell === null || cell === undefined ? '' : String(cell);
       if (exactMatch) {
         if (str === findValue) count++;
-      } else {
-        if (str.includes(findValue)) count++;
+      } else if (str.includes(findValue)) {
+        count++;
       }
     }
     return count;
@@ -141,7 +273,11 @@ export function DataTab({
             {datasetName}
           </h2>
           <p className="text-xs text-slate-500 tabular-nums dark:text-slate-400">
-            Showing {previewRows.length.toLocaleString()} of {rows.length.toLocaleString()} rows · {columns.length} columns
+            {rows.length > 0
+              ? `Rows ${(virtualWindow.startIndex + 1).toLocaleString()}–${virtualWindow.endIndex.toLocaleString()} of ${rows.length.toLocaleString()} · ${columns.length} columns`
+              : `0 rows · ${columns.length} columns`}
+            {cleaningSteps.length > 0 &&
+              ` · ${cleaningSteps.length} cleaning ${cleaningSteps.length === 1 ? 'step' : 'steps'}`}
           </p>
         </div>
         <button
@@ -160,14 +296,18 @@ export function DataTab({
       </div>
 
       <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
-        {/* Preview table */}
-        <div className="scrollbar-thin min-w-0 flex-1 overflow-auto p-4">
-          <div className="overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
-            <div className="scrollbar-thin max-h-[calc(100vh-210px)] overflow-auto">
+        {/* Virtualized data grid */}
+        <div className="flex min-w-0 flex-1 flex-col overflow-hidden p-4">
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+            <div
+              ref={tableScrollRef}
+              onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+              className="scrollbar-thin max-h-[calc(100vh-210px)] flex-1 overflow-auto"
+            >
               <table className="w-full border-collapse text-left text-xs">
                 <thead className="sticky top-0 z-10 border-b border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-800/95">
                   <tr>
-                    <th className="w-12 border-r border-slate-200 px-3 py-2.5 text-right font-mono text-[11px] font-medium text-slate-400 dark:border-slate-700 dark:text-slate-500">
+                    <th className="w-14 border-r border-slate-200 px-3 py-2.5 text-right font-mono text-[11px] font-medium text-slate-400 dark:border-slate-700 dark:text-slate-500">
                       #
                     </th>
                     {columns.map((col) => (
@@ -178,43 +318,69 @@ export function DataTab({
                         <div className="flex items-center gap-1.5">
                           <FieldIcon type={col.type} />
                           <span className="truncate">{col.name}</span>
+                          {col.isCalculated && (
+                            <span className="font-mono text-[10px] text-blue-600 dark:text-blue-400">
+                              fx
+                            </span>
+                          )}
                         </div>
                       </th>
                     ))}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {previewRows.map((row, rowIndex) => (
-                    <tr
-                      key={rowIndex}
-                      className="transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/50"
-                    >
-                      <td className="border-r border-slate-100 px-3 py-2 text-right font-mono text-[11px] text-slate-400 tabular-nums dark:border-slate-800 dark:text-slate-500">
-                        {rowIndex + 1}
-                      </td>
-                      {columns.map((col) => {
-                        const val = row[col.name];
-                        const isNum = col.type === 'number';
-                        return (
-                          <td
-                            key={col.id}
-                            className={`max-w-[260px] truncate border-r border-slate-100 px-3 py-2 last:border-r-0 dark:border-slate-800 ${
-                              isNum
-                                ? 'text-right font-mono tabular-nums text-slate-800 dark:text-slate-200'
-                                : 'text-slate-700 dark:text-slate-300'
-                            }`}
-                            title={val === null || val === undefined ? '' : String(val)}
-                          >
-                            {val === null || val === undefined || val === '' ? (
-                              <span className="text-slate-300 dark:text-slate-600">—</span>
-                            ) : (
-                              String(val)
-                            )}
-                          </td>
-                        );
-                      })}
+                  {virtualWindow.topSpacerHeight > 0 && (
+                    <tr aria-hidden="true">
+                      <td
+                        colSpan={columns.length + 1}
+                        style={{ height: `${virtualWindow.topSpacerHeight}px`, padding: 0 }}
+                      />
                     </tr>
-                  ))}
+                  )}
+                  {visibleRows.map((row, idx) => {
+                    const absoluteRowIndex = virtualWindow.startIndex + idx;
+                    return (
+                      <tr
+                        key={absoluteRowIndex}
+                        className="h-[33px] transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/50"
+                      >
+                        <td className="border-r border-slate-100 px-3 py-1.5 text-right font-mono text-[11px] text-slate-400 tabular-nums dark:border-slate-800 dark:text-slate-500">
+                          {(absoluteRowIndex + 1).toLocaleString()}
+                        </td>
+                        {columns.map((col) => {
+                          const val = row[col.name];
+                          const isNum = isNumericColumnType(col.type);
+                          return (
+                            <td
+                              key={col.id}
+                              className={`max-w-[260px] truncate border-r border-slate-100 px-3 py-1.5 last:border-r-0 dark:border-slate-800 ${
+                                isNum
+                                  ? 'text-right font-mono tabular-nums text-slate-800 dark:text-slate-200'
+                                  : col.type === 'id'
+                                    ? 'font-mono text-slate-700 dark:text-slate-300'
+                                    : 'text-slate-700 dark:text-slate-300'
+                              }`}
+                              title={val === null || val === undefined ? '' : String(val)}
+                            >
+                              {val === null || val === undefined || val === '' ? (
+                                <span className="text-slate-300 dark:text-slate-600">—</span>
+                              ) : (
+                                String(val)
+                              )}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    );
+                  })}
+                  {virtualWindow.bottomSpacerHeight > 0 && (
+                    <tr aria-hidden="true">
+                      <td
+                        colSpan={columns.length + 1}
+                        style={{ height: `${virtualWindow.bottomSpacerHeight}px`, padding: 0 }}
+                      />
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>
@@ -225,14 +391,290 @@ export function DataTab({
         {showCleanPanel && (
           <aside
             aria-label="Clean data tools"
-            className="scrollbar-thin w-full shrink-0 overflow-y-auto border-t border-slate-200 bg-white p-4 lg:w-80 lg:border-t-0 lg:border-l dark:border-slate-800 dark:bg-slate-900"
+            className="scrollbar-thin w-full shrink-0 overflow-y-auto border-t border-slate-200 bg-white p-4 lg:w-88 lg:border-t-0 lg:border-l dark:border-slate-800 dark:bg-slate-900"
           >
             <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
               Clean data
             </h3>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              Rename columns, adjust data types, remove unused columns, or replace text values.
+              Apply transformations, manage missing values, split columns, or reorder applied steps.
             </p>
+
+            {/* Applied steps list */}
+            <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-800/40">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200">
+                  <ListChecks className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                  Applied steps ({cleaningSteps.length})
+                </div>
+                {cleaningSteps.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={onClearCleaningSteps}
+                    className="text-[11px] font-medium text-red-600 hover:underline dark:text-red-400"
+                  >
+                    Clear all
+                  </button>
+                )}
+              </div>
+
+              {cleaningSteps.length === 0 ? (
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  No steps recorded yet. Cleaning actions appear here so you can reorder or remove them.
+                </p>
+              ) : (
+                <ol className="max-h-48 space-y-1.5 overflow-y-auto" aria-label="Applied cleaning steps">
+                  {cleaningSteps.map((step, index) => (
+                    <li
+                      key={step.id}
+                      className="flex items-center justify-between gap-1.5 rounded border border-slate-200 bg-white px-2 py-1.5 text-[11px] dark:border-slate-700 dark:bg-slate-900"
+                    >
+                      <span className="min-w-0 flex-1 truncate text-slate-700 dark:text-slate-200">
+                        <span className="mr-1 font-mono text-[10px] text-slate-400">
+                          {index + 1}.
+                        </span>
+                        {describeCleaningStep(step)}
+                      </span>
+                      <div className="flex shrink-0 items-center gap-0.5">
+                        <button
+                          type="button"
+                          onClick={() => onMoveCleaningStep(step.id, 'up')}
+                          disabled={index === 0}
+                          aria-label={`Move step ${index + 1} up`}
+                          className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-30 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                        >
+                          <ArrowUp className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onMoveCleaningStep(step.id, 'down')}
+                          disabled={index === cleaningSteps.length - 1}
+                          aria-label={`Move step ${index + 1} down`}
+                          className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-30 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                        >
+                          <ArrowDown className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onRemoveCleaningStep(step.id)}
+                          aria-label={`Remove step ${index + 1}`}
+                          className="rounded p-0.5 text-slate-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/60 dark:hover:text-red-400"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </div>
+                    </li>
+                  ))}
+                </ol>
+              )}
+            </div>
+
+            {/* Trim whitespace & Remove duplicates */}
+            <div className="mt-4 space-y-3 border-b border-slate-200 pb-4 dark:border-slate-800">
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200">
+                  <Sparkles className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                  Trim whitespace
+                </div>
+                <div className="flex gap-1.5">
+                  <select
+                    aria-label="Column to trim whitespace"
+                    value={trimCol}
+                    onChange={(e) => setTrimCol(e.target.value)}
+                    className="min-w-0 flex-1 rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  >
+                    <option value="__all__">All columns</option>
+                    {columns.map((c) => (
+                      <option key={c.id} value={c.name}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onApplyCleaningStep({
+                        type: 'trim_whitespace',
+                        columnName: trimCol === '__all__' ? undefined : trimCol,
+                      })
+                    }
+                    className="shrink-0 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                  >
+                    Trim
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200">
+                  <CopyMinus className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                  Remove duplicates
+                </div>
+                <div className="flex gap-1.5">
+                  <select
+                    aria-label="Column scope for duplicate removal"
+                    value={dedupCol}
+                    onChange={(e) => setDedupCol(e.target.value)}
+                    className="min-w-0 flex-1 rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  >
+                    <option value="__all__">All columns</option>
+                    {columns.map((c) => (
+                      <option key={c.id} value={c.name}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onApplyCleaningStep({
+                        type: 'remove_duplicates',
+                        columnName: dedupCol === '__all__' ? undefined : dedupCol,
+                      })
+                    }
+                    className="shrink-0 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                  >
+                    Dedupe
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Missing values section */}
+            <div className="mt-4 space-y-2.5 border-b border-slate-200 pb-4 dark:border-slate-800">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200">
+                <Eraser className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                Missing values
+              </div>
+
+              <select
+                aria-label="Column for missing values"
+                value={missingCol}
+                onChange={(e) => setMissingCol(e.target.value)}
+                className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+              >
+                <option value="__all__">Any column (drop rows)</option>
+                {columns.map((c) => (
+                  <option key={c.id} value={c.name}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+
+              <div className="grid grid-cols-2 gap-1.5">
+                <select
+                  aria-label="Fill missing strategy"
+                  value={missingStrategy}
+                  onChange={(e) =>
+                    setMissingStrategy(e.target.value as MissingFillStrategy)
+                  }
+                  className="rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                >
+                  <option value="custom">Custom value</option>
+                  <option value="forward_fill">Fill down</option>
+                  <option value="mean_or_zero">Mean / 0</option>
+                </select>
+                <input
+                  type="text"
+                  aria-label="Fill value"
+                  disabled={missingStrategy !== 'custom'}
+                  value={missingFillValue}
+                  onChange={(e) => setMissingFillValue(e.target.value)}
+                  placeholder="Value"
+                  className="rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-900 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={!selectedMissingFillColumn}
+                  onClick={() => {
+                    if (!selectedMissingFillColumn) return;
+                    onApplyCleaningStep({
+                      type: 'fill_missing',
+                      columnName: selectedMissingFillColumn,
+                      strategy: missingStrategy,
+                      fillValue:
+                        missingStrategy === 'custom' ? missingFillValue : undefined,
+                    });
+                  }}
+                  className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                >
+                  Fill missing
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onApplyCleaningStep({
+                      type: 'drop_missing',
+                      columnName: missingCol === '__all__' ? undefined : missingCol,
+                    })
+                  }
+                  className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                >
+                  Drop rows
+                </button>
+              </div>
+            </div>
+
+            {/* Split column section */}
+            <div className="mt-4 space-y-2.5 border-b border-slate-200 pb-4 dark:border-slate-800">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200">
+                <Columns2 className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                Split column
+              </div>
+
+              <div className="grid grid-cols-3 gap-1.5">
+                <select
+                  aria-label="Column to split"
+                  value={selectedSplitColumn}
+                  onChange={(e) => setSplitCol(e.target.value)}
+                  className="col-span-2 rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                >
+                  {columns.map((c) => (
+                    <option key={c.id} value={c.name}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="text"
+                  aria-label="Split delimiter"
+                  value={splitDelimiter}
+                  onChange={(e) => setSplitDelimiter(e.target.value)}
+                  placeholder=","
+                  className="rounded-md border border-slate-200 bg-white px-2 py-1.5 text-center font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                />
+              </div>
+
+              <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
+                <input
+                  type="checkbox"
+                  checked={splitRemoveOriginal}
+                  onChange={(e) => setSplitRemoveOriginal(e.target.checked)}
+                  className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                />
+                Remove original column
+              </label>
+
+              <button
+                type="button"
+                disabled={!selectedSplitColumn || splitDelimiter === ''}
+                onClick={() => {
+                  if (!selectedSplitColumn || splitDelimiter === '') return;
+                  onApplyCleaningStep({
+                    type: 'split_column',
+                    columnName: selectedSplitColumn,
+                    delimiter: splitDelimiter,
+                    removeOriginal: splitRemoveOriginal,
+                  });
+                }}
+                className="w-full rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+              >
+                Split column
+              </button>
+            </div>
 
             {/* Replace values section */}
             <form
@@ -241,7 +683,7 @@ export function DataTab({
             >
               <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200">
                 <Replace className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
-                Replace values
+                Find & replace
               </div>
 
               <div>
@@ -318,7 +760,7 @@ export function DataTab({
 
               {findValue !== '' && (
                 <p className="text-xs text-slate-500 tabular-nums dark:text-slate-400">
-                  {matchingCellCount} matching {matchingCellCount === 1 ? 'row' : 'rows'} found
+                  {matchingCellCount.toLocaleString()} matching {matchingCellCount === 1 ? 'row' : 'rows'} found
                 </p>
               )}
 
@@ -400,12 +842,14 @@ export function DataTab({
                       <button
                         type="button"
                         onClick={() => onRemoveColumn(col.id)}
-                        disabled={columns.length <= 1}
+                        disabled={columns.length <= 1 || Boolean(col.isCalculated)}
                         aria-label={`Remove column ${col.name}`}
                         title={
-                          columns.length <= 1
-                            ? 'Keep at least one column'
-                            : `Remove ${col.name}`
+                          col.isCalculated
+                            ? 'Manage calculated columns in Model tab'
+                            : columns.length <= 1
+                              ? 'Keep at least one column'
+                              : `Remove ${col.name}`
                         }
                         className="rounded p-1 text-slate-400 transition-colors hover:bg-red-50 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-35 dark:hover:bg-red-950/60 dark:hover:text-red-400"
                       >
@@ -423,12 +867,17 @@ export function DataTab({
                       <select
                         id={`type-${col.id}`}
                         value={col.type}
+                        disabled={Boolean(col.isCalculated)}
                         onChange={(e) => onChangeColumnType(col.id, e.target.value as ColumnType)}
-                        className="rounded border border-slate-200 bg-white px-2 py-1 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                        className="rounded border border-slate-200 bg-white px-2 py-1 text-xs text-slate-700 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
                       >
                         <option value="text">Text</option>
                         <option value="number">Number</option>
+                        <option value="currency">Currency</option>
+                        <option value="percentage">Percentage</option>
                         <option value="date">Date</option>
+                        <option value="boolean">Boolean</option>
+                        <option value="id">ID / Key</option>
                       </select>
                     </div>
                   </li>

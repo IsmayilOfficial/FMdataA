@@ -5,6 +5,7 @@ import { ReportPage } from '../types/bi';
 interface PageTabsProps {
   pages: ReportPage[];
   activePageId: string;
+  isReadOnly?: boolean;
   onSelectPage: (pageId: string) => void;
   onAddPage: () => void;
   onRenamePage: (pageId: string, name: string) => void;
@@ -14,6 +15,7 @@ interface PageTabsProps {
 export function PageTabs({
   pages,
   activePageId,
+  isReadOnly = false,
   onSelectPage,
   onAddPage,
   onRenamePage,
@@ -23,6 +25,7 @@ export function PageTabs({
   const [draftName, setDraftName] = useState('');
 
   const startRename = (page: ReportPage) => {
+    if (isReadOnly) return;
     setEditingPageId(page.id);
     setDraftName(page.name);
   };
@@ -42,7 +45,7 @@ export function PageTabs({
     >
       {pages.map((page) => {
         const isActive = page.id === activePageId;
-        const isEditing = editingPageId === page.id;
+        const isEditing = !isReadOnly && editingPageId === page.id;
 
         return (
           <div
@@ -72,14 +75,14 @@ export function PageTabs({
                 type="button"
                 onClick={() => onSelectPage(page.id)}
                 onDoubleClick={() => startRename(page)}
-                title="Click to switch page, double-click to rename"
+                title={isReadOnly ? 'Click to switch page' : 'Click to switch page, double-click to rename'}
                 className="px-3 py-1 text-xs font-medium whitespace-nowrap"
               >
                 {page.name}
               </button>
             )}
 
-            {pages.length > 1 && !isEditing && (
+            {!isReadOnly && pages.length > 1 && !isEditing && (
               <button
                 type="button"
                 onClick={() => onRemovePage(page.id)}
@@ -94,14 +97,16 @@ export function PageTabs({
         );
       })}
 
-      <button
-        type="button"
-        onClick={onAddPage}
-        className="ml-1 inline-flex shrink-0 items-center gap-1 rounded-md border border-dashed border-slate-300 px-2.5 py-1 text-xs font-medium whitespace-nowrap text-slate-600 transition-colors hover:border-blue-400 hover:bg-blue-50 hover:text-blue-700 dark:border-slate-700 dark:text-slate-400 dark:hover:border-blue-600 dark:hover:bg-blue-950/50 dark:hover:text-blue-300"
-      >
-        <Plus className="h-3.5 w-3.5" />
-        Add page
-      </button>
+      {!isReadOnly && (
+        <button
+          type="button"
+          onClick={onAddPage}
+          className="ml-1 inline-flex shrink-0 items-center gap-1 rounded-md border border-dashed border-slate-300 px-2.5 py-1 text-xs font-medium whitespace-nowrap text-slate-600 transition-colors hover:border-blue-400 hover:bg-blue-50 hover:text-blue-700 dark:border-slate-700 dark:text-slate-400 dark:hover:border-blue-600 dark:hover:bg-blue-950/50 dark:hover:text-blue-300"
+        >
+          <Plus className="h-3.5 w-3.5" />
+          Add page
+        </button>
+      )}
     </nav>
   );
 }

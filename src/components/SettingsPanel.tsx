@@ -1,30 +1,49 @@
 import {
+  Activity,
   BarChart2,
   BarChart3,
+  CircleDot,
   Copy,
   Filter,
+  Gauge,
+  Grid3x3,
   Hash,
+  Layers,
+  LayoutGrid,
   LineChart as LineChartIcon,
   PieChart as PieChartIcon,
   RotateCcw,
+  SlidersHorizontal,
   Table2,
+  TrendingUp,
 } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AggregationType,
+  ColumnNumberFormat,
   ColumnSchema,
   DateGranularity,
+  MeasureDef,
   SortMode,
   TrendLineType,
   VisualConfig,
   VisualType,
   YAxisNumberFormat,
+  isNumericColumnType,
 } from '../types/bi';
+import { useRechartsTheme } from '../context/RechartsThemeContext';
+import { formatMetricValue } from '../utils/aggregator';
+import { AnomalyMethod } from '../utils/analyticsMath';
+import { buildDefaultVisualLayoutForType } from '../utils/askDataSchema';
 import { clampColStart } from '../utils/gridSnapping';
-import { COLOR_PALETTES } from '../utils/palettes';
+import { COLOR_PALETTES, isGlobalColorSchemeId } from '../utils/palettes';
 
 interface SettingsPanelProps {
   selectedVisual: VisualConfig | null;
   columns: ColumnSchema[];
+  measures?: MeasureDef[];
+  columnFormats?: Record<string, ColumnNumberFormat>;
+  onUpdateColumnFormat?: (columnName: string, format: ColumnNumberFormat | null) => void;
   onUpdateVisual: (visualId: string, patch: Partial<VisualConfig>) => void;
   onQuickCreateVisual: (type: VisualType) => void;
   onDuplicateVisual: (visualId: string) => void;
@@ -37,9 +56,17 @@ const VISUAL_TYPE_OPTIONS: Array<{
 }> = [
   { type: 'kpi', label: 'KPI card', icon: Hash },
   { type: 'column', label: 'Column', icon: BarChart3 },
+  { type: 'stacked_column', label: 'Stacked col', icon: Layers },
   { type: 'bar', label: 'Bar', icon: BarChart2 },
   { type: 'line', label: 'Line', icon: LineChartIcon },
+  { type: 'combo', label: 'Combo', icon: TrendingUp },
+  { type: 'scatter', label: 'Scatter', icon: CircleDot },
   { type: 'pie', label: 'Pie / Donut', icon: PieChartIcon },
+  { type: 'heatmap', label: 'Heatmap', icon: Grid3x3 },
+  { type: 'treemap', label: 'Treemap', icon: LayoutGrid },
+  { type: 'waterfall', label: 'Waterfall', icon: Activity },
+  { type: 'funnel', label: 'Funnel', icon: SlidersHorizontal },
+  { type: 'gauge', label: 'Gauge', icon: Gauge },
   { type: 'table', label: 'Table', icon: Table2 },
   { type: 'slicer', label: 'Slicer', icon: Filter },
 ];
@@ -55,10 +82,317 @@ const WIDTH_OPTIONS = [
 export function SettingsPanel({
   selectedVisual,
   columns,
+  measures = [],
+  columnFormats = {},
+  onUpdateColumnFormat,
   onUpdateVisual,
   onQuickCreateVisual,
   onDuplicateVisual,
 }: SettingsPanelProps) {
+  const { scheme, palette: globalPalette } = useRechartsTheme();
+  const defaultFormatColumn = useMemo(
+    () =>
+      columns.find((c) => isNumericColumnType(c.type))?.name ??
+      measures[0]?.name ??
+      columns[0]?.name ??
+      '',
+    [columns, measures]
+  );
+  const [formatColumnName, setFormatColumnName] = useState<string>(defaultFormatColumn);
+
+  const formattableNames = useMemo(
+    () => new Set([...columns.map((c) => c.name), ...measures.map((m) => m.name)]),
+    [columns, measures]
+  );
+
+  useEffect(() => {
+    if (
+      selectedVisual &&
+      selectedVisual.type !== 'slicer' &&
+      formattableNames.has(selectedVisual.valueField)
+    ) {
+      setFormatColumnName(selectedVisual.valueField);
+      return;
+    }
+    if (!formattableNames.has(formatColumnName)) {
+      setFormatColumnName(defaultFormatColumn);
+    }
+  }, [
+    selectedVisual?.id,
+    selectedVisual?.type,
+    selectedVisual?.valueField,
+    formattableNames,
+    defaultFormatColumn,
+    formatColumnName,
+  ]);
+
+  const activeFormatColName = formattableNames.has(formatColumnName)
+    ? formatColumnName
+    : defaultFormatColumn;
+  const activeColFormat = activeFormatColName
+    ? (columnFormats[activeFormatColName] ?? {})
+    : {};
+  const hasCustomFormat = Boolean(
+    activeColFormat.decimals !== undefined ||
+      (activeColFormat.prefix && activeColFormat.prefix.length > 0) ||
+      (activeColFormat.suffix && activeColFormat.suffix.length > 0) ||
+      activeColFormat.compact
+  );
+  const formattedColumnCount = Object.keys(columnFormats).length;
+
+  const updateActiveColumnFormat = (patch: Partial<ColumnNumberFormat>) => {
+    if (!activeFormatColName || !onUpdateColumnFormat) return;
+    const next: ColumnNumberFormat = {
+      ...activeColFormat,
+      ...patch,
+    };
+    const isEmpty =
+      next.decimals === undefined &&
+      !next.prefix &&
+      !next.suffix &&
+      !next.compact;
+    onUpdateColumnFormat(activeFormatColName, isEmpty ? null : next);
+  };
+
+  const renderNumberFormatSection = () => {
+    if (columns.length === 0 || !onUpdateColumnFormat) return null;
+
+    const isDefaultPreset = !hasCustomFormat;
+    const isCurrencyPreset =
+      activeColFormat.prefix === '$' &&
+      !activeColFormat.suffix &&
+      activeColFormat.decimals === 2;
+    const isPercentPreset =
+      activeColFormat.suffix === '%' &&
+      !activeColFormat.prefix &&
+      activeColFormat.decimals === 1;
+
+    return (
+      <section
+        aria-label="Number Format"
+        className="space-y-3 border-t border-slate-200 pt-4 dark:border-slate-800"
+      >
+        <div className="flex items-center justify-between">
+          <div>
+            <h3 className="font-display text-xs font-semibold text-slate-900 dark:text-slate-100">
+              Number Format
+            </h3>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Applies globally across all visuals
+            </p>
+          </div>
+          {formattedColumnCount > 0 && (
+            <span className="text-[11px] font-medium text-blue-600 tabular-nums dark:text-blue-400">
+              {formattedColumnCount} active
+            </span>
+          )}
+        </div>
+
+        <div>
+          <label
+            htmlFor="global-numfmt-column"
+            className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300"
+          >
+            Column
+          </label>
+          <select
+            id="global-numfmt-column"
+            value={activeFormatColName}
+            onChange={(e) => setFormatColumnName(e.target.value)}
+            className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+          >
+            {measures.length > 0 && (
+              <optgroup label="Measures">
+                {measures.map((m) => {
+                  const hasFmt = Boolean(columnFormats[m.name]);
+                  return (
+                    <option key={m.id} value={m.name}>
+                      {m.name} (measure){hasFmt ? ' •' : ''}
+                    </option>
+                  );
+                })}
+              </optgroup>
+            )}
+            <optgroup label="Columns">
+              {columns.map((c) => {
+                const hasFmt = Boolean(columnFormats[c.name]);
+                return (
+                  <option key={c.id} value={c.name}>
+                    {c.name} ({c.type}){hasFmt ? ' •' : ''}
+                  </option>
+                );
+              })}
+            </optgroup>
+          </select>
+        </div>
+
+        <div>
+          <span className="mb-1.5 block text-xs font-medium text-slate-700 dark:text-slate-300">
+            Format preset
+          </span>
+          <div className="grid grid-cols-3 gap-1.5">
+            <button
+              type="button"
+              onClick={() => onUpdateColumnFormat(activeFormatColName, null)}
+              aria-pressed={isDefaultPreset}
+              className={`rounded-md border px-2 py-1.5 text-xs font-medium transition-colors ${
+                isDefaultPreset
+                  ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-300'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+              }`}
+            >
+              Auto
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onUpdateColumnFormat(activeFormatColName, {
+                  prefix: '$',
+                  decimals: 2,
+                  compact: activeColFormat.compact,
+                })
+              }
+              aria-pressed={isCurrencyPreset}
+              className={`rounded-md border px-2 py-1.5 text-xs font-medium transition-colors ${
+                isCurrencyPreset
+                  ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-300'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+              }`}
+            >
+              $ Currency
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onUpdateColumnFormat(activeFormatColName, {
+                  suffix: '%',
+                  decimals: 1,
+                  compact: activeColFormat.compact,
+                })
+              }
+              aria-pressed={isPercentPreset}
+              className={`rounded-md border px-2 py-1.5 text-xs font-medium transition-colors ${
+                isPercentPreset
+                  ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-300'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+              }`}
+            >
+              % Percent
+            </button>
+          </div>
+        </div>
+
+        <div>
+          <label
+            htmlFor="global-numfmt-decimals"
+            className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300"
+          >
+            Decimal places
+          </label>
+          <select
+            id="global-numfmt-decimals"
+            value={
+              activeColFormat.decimals === undefined
+                ? 'auto'
+                : String(activeColFormat.decimals)
+            }
+            onChange={(e) => {
+              const raw = e.target.value;
+              updateActiveColumnFormat({
+                decimals: raw === 'auto' ? undefined : Number(raw),
+              });
+            }}
+            className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+          >
+            <option value="auto">Auto</option>
+            <option value="0">0 (1,234)</option>
+            <option value="1">1 (1,234.5)</option>
+            <option value="2">2 (1,234.56)</option>
+            <option value="3">3 (1,234.567)</option>
+            <option value="4">4 (1,234.5678)</option>
+          </select>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2">
+          <div>
+            <label
+              htmlFor="global-numfmt-prefix"
+              className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300"
+            >
+              Prefix
+            </label>
+            <input
+              id="global-numfmt-prefix"
+              type="text"
+              maxLength={12}
+              value={activeColFormat.prefix ?? ''}
+              onChange={(e) =>
+                updateActiveColumnFormat({
+                  prefix: e.target.value || undefined,
+                })
+              }
+              placeholder="e.g. $"
+              className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            />
+          </div>
+          <div>
+            <label
+              htmlFor="global-numfmt-suffix"
+              className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300"
+            >
+              Suffix
+            </label>
+            <input
+              id="global-numfmt-suffix"
+              type="text"
+              maxLength={12}
+              value={activeColFormat.suffix ?? ''}
+              onChange={(e) =>
+                updateActiveColumnFormat({
+                  suffix: e.target.value || undefined,
+                })
+              }
+              placeholder="e.g. %"
+              className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            />
+          </div>
+        </div>
+
+        <label className="flex cursor-pointer items-center justify-between rounded-md border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 dark:border-slate-700 dark:text-slate-300">
+          <span>Compact (K / M / B)</span>
+          <input
+            type="checkbox"
+            checked={Boolean(activeColFormat.compact)}
+            onChange={(e) =>
+              updateActiveColumnFormat({
+                compact: e.target.checked ? true : undefined,
+              })
+            }
+            className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+          />
+        </label>
+
+        <div className="flex items-center justify-between rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] dark:border-slate-700 dark:bg-slate-800/70">
+          <span className="truncate text-slate-600 dark:text-slate-300">
+            Preview:{' '}
+            <span className="font-mono font-semibold text-slate-900 tabular-nums dark:text-slate-100">
+              {formatMetricValue(12345.678, 'sum', false, activeColFormat)}
+            </span>
+          </span>
+          {hasCustomFormat && (
+            <button
+              type="button"
+              onClick={() => onUpdateColumnFormat(activeFormatColName, null)}
+              className="shrink-0 font-medium text-blue-600 hover:underline dark:text-blue-400"
+            >
+              Reset
+            </button>
+          )}
+        </div>
+      </section>
+    );
+  };
+
   if (columns.length === 0) {
     return (
       <aside
@@ -79,40 +413,94 @@ export function SettingsPanel({
     return (
       <aside
         aria-label="Visual settings"
-        className="flex w-full shrink-0 flex-col border-t border-slate-200 bg-white p-4 lg:w-72 lg:border-t-0 lg:border-l dark:border-slate-800 dark:bg-slate-900"
+        className="scrollbar-thin flex w-full shrink-0 flex-col gap-5 overflow-y-auto border-t border-slate-200 bg-white p-4 lg:w-72 lg:border-t-0 lg:border-l dark:border-slate-800 dark:bg-slate-900"
       >
-        <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
-          Visualizations
-        </h2>
-        <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-          Choose a visual type to add it to the current page, or click a visual on the canvas to edit it.
-        </p>
+        <div>
+          <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
+            Visualizations
+          </h2>
+          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+            Choose a visual type to add it to the current page, or click a visual on the canvas to edit it.
+          </p>
 
-        <div className="mt-4 grid grid-cols-2 gap-2">
-          {VISUAL_TYPE_OPTIONS.map((opt) => {
-            const Icon = opt.icon;
-            return (
-              <button
-                key={opt.type}
-                type="button"
-                onClick={() => onQuickCreateVisual(opt.type)}
-                className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2 text-left text-xs font-medium text-slate-700 transition-colors hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-200 dark:hover:border-blue-700 dark:hover:bg-blue-950/60 dark:hover:text-blue-300"
-              >
-                <Icon className="h-4 w-4 shrink-0" />
-                <span className="truncate">{opt.label}</span>
-              </button>
-            );
-          })}
+          <div className="mt-4 grid grid-cols-2 gap-2">
+            {VISUAL_TYPE_OPTIONS.map((opt) => {
+              const Icon = opt.icon;
+              return (
+                <button
+                  key={opt.type}
+                  type="button"
+                  onClick={() => onQuickCreateVisual(opt.type)}
+                  className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2 text-left text-xs font-medium text-slate-700 transition-colors hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-200 dark:hover:border-blue-700 dark:hover:bg-blue-950/60 dark:hover:text-blue-300"
+                >
+                  <Icon className="h-4 w-4 shrink-0" />
+                  <span className="truncate">{opt.label}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
+
+        {renderNumberFormatSection()}
       </aside>
     );
   }
 
   const categoryColumn = columns.find((c) => c.name === selectedVisual.categoryField);
-  const showCategoryField = selectedVisual.type !== 'kpi';
-  const showDateHierarchy = showCategoryField && categoryColumn?.type === 'date';
-  const showValueAndAgg = selectedVisual.type !== 'slicer';
-  const showSortOrder = selectedVisual.type !== 'kpi';
+  const resolvedSecondaryField =
+    selectedVisual.secondaryCategoryField ??
+    columns.find(
+      (c) =>
+        c.name !== selectedVisual.categoryField &&
+        !isNumericColumnType(c.type) &&
+        c.type !== 'id'
+    )?.name ??
+    columns.find((c) => c.name !== selectedVisual.categoryField)?.name ??
+    columns[0]?.name ??
+    '';
+  const resolvedSecondaryValueField =
+    selectedVisual.secondaryValueField ??
+    columns.find(
+      (c) => isNumericColumnType(c.type) && c.name !== selectedVisual.valueField
+    )?.name ??
+    selectedVisual.valueField;
+  const secondaryCategoryColumn = columns.find((c) => c.name === resolvedSecondaryField);
+  const dateColumns = columns.filter((c) => c.type === 'date');
+  const isCorrelationHeatmap =
+    selectedVisual.type === 'heatmap' && selectedVisual.heatmapMode === 'correlation';
+  const showCategoryField =
+    selectedVisual.type !== 'kpi' &&
+    selectedVisual.type !== 'gauge' &&
+    !isCorrelationHeatmap;
+  const showSecondaryCategoryField =
+    (selectedVisual.type === 'heatmap' && !isCorrelationHeatmap) ||
+    selectedVisual.type === 'stacked_column';
+  const showSecondaryValueField =
+    selectedVisual.type === 'combo' || selectedVisual.type === 'scatter';
+  const showKpiSparklineDateField =
+    selectedVisual.type === 'kpi' && dateColumns.length > 1;
+  const showDateHierarchy =
+    !isCorrelationHeatmap &&
+    ((selectedVisual.type === 'kpi' && dateColumns.length > 0) ||
+      (showCategoryField &&
+        (categoryColumn?.type === 'date' ||
+          (showSecondaryCategoryField && secondaryCategoryColumn?.type === 'date'))));
+  const supportsDrillDown =
+    !isCorrelationHeatmap &&
+    categoryColumn?.type === 'date' &&
+    (selectedVisual.type === 'column' ||
+      selectedVisual.type === 'bar' ||
+      selectedVisual.type === 'stacked_column' ||
+      selectedVisual.type === 'line' ||
+      selectedVisual.type === 'combo' ||
+      selectedVisual.type === 'waterfall' ||
+      selectedVisual.type === 'table');
+  const showValueAndAgg = selectedVisual.type !== 'slicer' && !isCorrelationHeatmap;
+  const showSortOrder =
+    selectedVisual.type !== 'kpi' &&
+    selectedVisual.type !== 'gauge' &&
+    selectedVisual.type !== 'scatter' &&
+    !isCorrelationHeatmap;
 
   const handleResetToDefaults = () => {
     const type = selectedVisual.type;
@@ -120,27 +508,48 @@ export function SettingsPanel({
       (type === 'line'
         ? columns.find((c) => c.type === 'date')
         : undefined) ??
-      columns.find((c) => c.type !== 'number') ??
+      columns.find((c) => !isNumericColumnType(c.type) && c.type !== 'id') ??
+      columns.find((c) => !isNumericColumnType(c.type)) ??
       columns[0];
     const defaultCategoryField = defaultCategoryCol?.name ?? '';
+    const defaultSecondaryField =
+      columns.find(
+        (c) =>
+          c.name !== defaultCategoryField &&
+          !isNumericColumnType(c.type) &&
+          c.type !== 'id'
+      )?.name ??
+      columns.find((c) => c.name !== defaultCategoryField)?.name ??
+      defaultCategoryField;
 
-    const numericCol = columns.find((c) => c.type === 'number');
+    const numericCol = columns.find((c) => isNumericColumnType(c.type));
+    const secondNumericCol = columns.find(
+      (c) => isNumericColumnType(c.type) && c.name !== numericCol?.name
+    );
     const defaultValueField = numericCol?.name ?? columns[0]?.name ?? '';
+    const defaultSecondaryValField = secondNumericCol?.name ?? defaultValueField;
     const defaultAggregation: AggregationType =
       type === 'slicer' ? 'count' : numericCol ? 'sum' : 'count';
     const defaultDateGranularity: DateGranularity = 'month';
     const defaultSortMode: SortMode =
-      defaultCategoryCol?.type === 'date' ? 'label-asc' : 'value-desc';
-    const defaultColorPalette = type === 'pie' ? 'classic' : 'blue';
-    const defaultColSpan = type === 'kpi' ? 3 : type === 'slicer' ? 4 : 6;
-    const defaultHeight = type === 'kpi' ? 180 : 320;
+      defaultCategoryCol?.type === 'date' || type === 'waterfall' ? 'label-asc' : 'value-desc';
+    const defaultColorPalette = 'theme';
+    const layout = buildDefaultVisualLayoutForType(type);
 
     const defaultTitleMap: Record<VisualType, string> = {
       kpi: `${defaultAggregation === 'sum' ? 'Total' : 'Count of'} ${defaultValueField}`,
       column: `${defaultValueField} by ${defaultCategoryField}`,
+      stacked_column: `${defaultValueField} by ${defaultCategoryField} & ${defaultSecondaryField}`,
       bar: `${defaultValueField} by ${defaultCategoryField}`,
       line: `${defaultValueField} over ${defaultCategoryField}`,
+      combo: `${defaultValueField} & ${defaultSecondaryValField} by ${defaultCategoryField}`,
+      scatter: `${defaultValueField} vs ${defaultSecondaryValField}`,
       pie: `${defaultValueField} share by ${defaultCategoryField}`,
+      heatmap: `${defaultValueField} (${defaultCategoryField} × ${defaultSecondaryField})`,
+      treemap: `${defaultValueField} treemap by ${defaultCategoryField}`,
+      waterfall: `${defaultValueField} bridge by ${defaultCategoryField}`,
+      funnel: `${defaultValueField} funnel by ${defaultCategoryField}`,
+      gauge: `${defaultValueField} goal`,
       table: `${defaultCategoryField} summary`,
       slicer: `Filter by ${defaultCategoryField}`,
     };
@@ -148,7 +557,12 @@ export function SettingsPanel({
     onUpdateVisual(selectedVisual.id, {
       title: defaultTitleMap[type],
       categoryField: defaultCategoryField,
+      secondaryCategoryField:
+        type === 'heatmap' || type === 'stacked_column' ? defaultSecondaryField : undefined,
       valueField: defaultValueField,
+      secondaryValueField:
+        type === 'combo' || type === 'scatter' ? defaultSecondaryValField : undefined,
+      secondaryAggregation: undefined,
       aggregation: defaultAggregation,
       dateGranularity: defaultDateGranularity,
       colorPalette: defaultColorPalette,
@@ -157,6 +571,18 @@ export function SettingsPanel({
       trendLineType: 'linear',
       showTrendLineLabel: true,
       trendLineLabel: '',
+      showTrendLineSlopeInTooltip: false,
+      showForecast: false,
+      forecastSteps: 3,
+      showConfidenceBand: true,
+      showRegressionStats: true,
+      anomalyDetection: 'none',
+      anomalyThreshold: undefined,
+      heatmapMode: type === 'heatmap' ? 'matrix' : undefined,
+      gaugeTarget: undefined,
+      enableDrillDown: false,
+      drillPath: undefined,
+      tableConditionalFormatting: false,
       showXAxis: true,
       showYAxis: true,
       yAxisFormat: 'none',
@@ -166,9 +592,9 @@ export function SettingsPanel({
       showTooltip: true,
       seasonalityDetection: false,
       sortMode: defaultSortMode,
-      colSpan: defaultColSpan,
+      colSpan: layout.colSpan,
       colStart: undefined,
-      height: defaultHeight,
+      height: layout.height,
       backgroundOpacity: 100,
     });
   };
@@ -234,6 +660,41 @@ export function SettingsPanel({
           />
         </div>
 
+        {/* Heatmap mode selector */}
+        {selectedVisual.type === 'heatmap' && (
+          <div>
+            <span className="mb-1.5 block text-xs font-medium text-slate-700 dark:text-slate-300">
+              Heatmap mode
+            </span>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => onUpdateVisual(selectedVisual.id, { heatmapMode: 'matrix' })}
+                aria-pressed={!isCorrelationHeatmap}
+                className={`rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                  !isCorrelationHeatmap
+                    ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-300'
+                    : 'border-slate-200 bg-white text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                }`}
+              >
+                Category Matrix
+              </button>
+              <button
+                type="button"
+                onClick={() => onUpdateVisual(selectedVisual.id, { heatmapMode: 'correlation' })}
+                aria-pressed={isCorrelationHeatmap}
+                className={`rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                  isCorrelationHeatmap
+                    ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-300'
+                    : 'border-slate-200 bg-white text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                }`}
+              >
+                Correlation Matrix
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Category Field */}
         {showCategoryField && (
           <div>
@@ -241,7 +702,13 @@ export function SettingsPanel({
               htmlFor="vis-cat-select"
               className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300"
             >
-              {selectedVisual.type === 'slicer' ? 'Filter field' : 'Category field'}
+              {selectedVisual.type === 'slicer'
+                ? 'Filter field'
+                : selectedVisual.type === 'heatmap'
+                  ? 'Row axis (categorical)'
+                  : selectedVisual.type === 'scatter'
+                    ? 'Point group / label'
+                    : 'Category field'}
             </label>
             <select
               id="vis-cat-select"
@@ -251,6 +718,7 @@ export function SettingsPanel({
                 const nextCol = columns.find((c) => c.name === nextField);
                 onUpdateVisual(selectedVisual.id, {
                   categoryField: nextField,
+                  drillPath: undefined,
                   sortMode: nextCol?.type === 'date' ? 'label-asc' : selectedVisual.sortMode,
                 });
               }}
@@ -265,6 +733,66 @@ export function SettingsPanel({
           </div>
         )}
 
+        {/* Secondary Category Field (Heatmap Column Axis / Stacked Column Series) */}
+        {showSecondaryCategoryField && (
+          <div>
+            <label
+              htmlFor="vis-secondary-cat-select"
+              className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300"
+            >
+              {selectedVisual.type === 'stacked_column'
+                ? 'Stack series field'
+                : 'Column axis (categorical)'}
+            </label>
+            <select
+              id="vis-secondary-cat-select"
+              value={resolvedSecondaryField}
+              onChange={(e) =>
+                onUpdateVisual(selectedVisual.id, {
+                  secondaryCategoryField: e.target.value,
+                })
+              }
+              className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            >
+              {columns.map((c) => (
+                <option key={c.id} value={c.name}>
+                  {c.name} ({c.type})
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
+        {/* Sparkline Date Field (KPI with multiple date columns) */}
+        {showKpiSparklineDateField && (
+          <div>
+            <label
+              htmlFor="vis-kpi-date-select"
+              className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300"
+            >
+              Sparkline date field
+            </label>
+            <select
+              id="vis-kpi-date-select"
+              value={
+                categoryColumn?.type === 'date'
+                  ? selectedVisual.categoryField
+                  : (dateColumns[0]?.name ?? '')
+              }
+              onChange={(e) =>
+                onUpdateVisual(selectedVisual.id, { categoryField: e.target.value })
+              }
+              className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            >
+              {dateColumns.map((c) => (
+                <option key={c.id} value={c.name}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
         {/* Date Hierarchy */}
         {showDateHierarchy && (
           <div>
@@ -272,7 +800,7 @@ export function SettingsPanel({
               htmlFor="vis-date-granularity"
               className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300"
             >
-              Date hierarchy
+              {selectedVisual.type === 'kpi' ? 'Sparkline date hierarchy' : 'Date hierarchy'}
             </label>
             <select
               id="vis-date-granularity"
@@ -292,6 +820,24 @@ export function SettingsPanel({
           </div>
         )}
 
+        {/* Date Drill-down Toggle */}
+        {supportsDrillDown && (
+          <label className="flex cursor-pointer items-center justify-between rounded-md border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 dark:border-slate-700 dark:text-slate-300">
+            <span>Drill-down (Year &gt; Quarter &gt; Month)</span>
+            <input
+              type="checkbox"
+              checked={Boolean(selectedVisual.enableDrillDown)}
+              onChange={(e) =>
+                onUpdateVisual(selectedVisual.id, {
+                  enableDrillDown: e.target.checked,
+                  drillPath: undefined,
+                })
+              }
+              className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+            />
+          </label>
+        )}
+
         {/* Value Field & Calculation */}
         {showValueAndAgg && (
           <>
@@ -300,7 +846,13 @@ export function SettingsPanel({
                 htmlFor="vis-val-select"
                 className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300"
               >
-                Value field
+                {selectedVisual.type === 'heatmap'
+                  ? 'Value intensity (numeric)'
+                  : selectedVisual.type === 'scatter'
+                    ? 'X-axis metric'
+                    : selectedVisual.type === 'combo'
+                      ? 'Bar series metric'
+                      : 'Value field'}
               </label>
               <select
                 id="vis-val-select"
@@ -308,38 +860,127 @@ export function SettingsPanel({
                 onChange={(e) => onUpdateVisual(selectedVisual.id, { valueField: e.target.value })}
                 className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
               >
-                {columns.map((c) => (
-                  <option key={c.id} value={c.name}>
-                    {c.name} ({c.type})
-                  </option>
-                ))}
+                {measures.length > 0 && (
+                  <optgroup label="Measures">
+                    {measures.map((m) => (
+                      <option key={m.id} value={m.name}>
+                        {m.name} (measure)
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                <optgroup label="Columns">
+                  {columns.map((c) => (
+                    <option key={c.id} value={c.name}>
+                      {c.name} ({c.type})
+                    </option>
+                  ))}
+                </optgroup>
               </select>
             </div>
 
-            <div>
-              <label
-                htmlFor="vis-agg-select"
-                className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300"
-              >
-                Calculation
-              </label>
-              <select
-                id="vis-agg-select"
-                value={selectedVisual.aggregation}
-                onChange={(e) =>
-                  onUpdateVisual(selectedVisual.id, {
-                    aggregation: e.target.value as AggregationType,
-                  })
-                }
-                className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-              >
-                <option value="sum">Sum</option>
-                <option value="average">Average</option>
-                <option value="count">Count</option>
-                <option value="min">Min</option>
-                <option value="max">Max</option>
-              </select>
-            </div>
+            {(() => {
+              const usesMeasure = measures.some((m) => m.name === selectedVisual.valueField);
+              return (
+                <div>
+                  <label
+                    htmlFor="vis-agg-select"
+                    className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300"
+                  >
+                    {showSecondaryValueField ? 'Primary calculation' : 'Calculation'}
+                  </label>
+                  <select
+                    id="vis-agg-select"
+                    value={selectedVisual.aggregation}
+                    disabled={usesMeasure}
+                    onChange={(e) =>
+                      onUpdateVisual(selectedVisual.id, {
+                        aggregation: e.target.value as AggregationType,
+                      })
+                    }
+                    className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  >
+                    <option value="sum">Sum</option>
+                    <option value="average">Average</option>
+                    <option value="count">Count</option>
+                    <option value="min">Min</option>
+                    <option value="max">Max</option>
+                  </select>
+                  {usesMeasure && (
+                    <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                      Defined by measure expression
+                    </p>
+                  )}
+                </div>
+              );
+            })()}
+
+            {showSecondaryValueField && (
+              <>
+                <div>
+                  <label
+                    htmlFor="vis-secondary-val-select"
+                    className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300"
+                  >
+                    {selectedVisual.type === 'scatter' ? 'Y-axis metric' : 'Line series metric'}
+                  </label>
+                  <select
+                    id="vis-secondary-val-select"
+                    value={resolvedSecondaryValueField}
+                    onChange={(e) =>
+                      onUpdateVisual(selectedVisual.id, {
+                        secondaryValueField: e.target.value,
+                      })
+                    }
+                    className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  >
+                    {measures.length > 0 && (
+                      <optgroup label="Measures">
+                        {measures.map((m) => (
+                          <option key={m.id} value={m.name}>
+                            {m.name} (measure)
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    <optgroup label="Columns">
+                      {columns.map((c) => (
+                        <option key={c.id} value={c.name}>
+                          {c.name} ({c.type})
+                        </option>
+                      ))}
+                    </optgroup>
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="vis-secondary-agg-select"
+                    className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300"
+                  >
+                    {selectedVisual.type === 'scatter'
+                      ? 'Y-axis calculation'
+                      : 'Line series calculation'}
+                  </label>
+                  <select
+                    id="vis-secondary-agg-select"
+                    value={selectedVisual.secondaryAggregation ?? selectedVisual.aggregation}
+                    onChange={(e) =>
+                      onUpdateVisual(selectedVisual.id, {
+                        secondaryAggregation: e.target.value as AggregationType,
+                      })
+                    }
+                    className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  >
+                    <option value="sum">Sum</option>
+                    <option value="average">Average</option>
+                    <option value="count">Count</option>
+                    <option value="min">Min</option>
+                    <option value="max">Max</option>
+                  </select>
+                </div>
+              </>
+            )}
           </>
         )}
 
@@ -377,6 +1018,55 @@ export function SettingsPanel({
               type="checkbox"
               checked={Boolean(selectedVisual.donut)}
               onChange={(e) => onUpdateVisual(selectedVisual.id, { donut: e.target.checked })}
+              className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+            />
+          </label>
+        )}
+
+        {/* Gauge Target */}
+        {selectedVisual.type === 'gauge' && (
+          <div>
+            <label
+              htmlFor="vis-gauge-target"
+              className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300"
+            >
+              Target value (optional)
+            </label>
+            <input
+              id="vis-gauge-target"
+              type="number"
+              min={1}
+              step="any"
+              value={selectedVisual.gaugeTarget ?? ''}
+              onChange={(e) => {
+                const raw = e.target.value;
+                if (!raw) {
+                  onUpdateVisual(selectedVisual.id, { gaugeTarget: undefined });
+                  return;
+                }
+                const num = Number(raw);
+                if (Number.isFinite(num) && num > 0) {
+                  onUpdateVisual(selectedVisual.id, { gaugeTarget: num });
+                }
+              }}
+              placeholder="Auto (+20% of value)"
+              className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            />
+          </div>
+        )}
+
+        {/* Table Conditional Formatting */}
+        {selectedVisual.type === 'table' && (
+          <label className="flex cursor-pointer items-center justify-between rounded-md border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 dark:border-slate-700 dark:text-slate-300">
+            <span>Conditional formatting</span>
+            <input
+              type="checkbox"
+              checked={Boolean(selectedVisual.tableConditionalFormatting)}
+              onChange={(e) =>
+                onUpdateVisual(selectedVisual.id, {
+                  tableConditionalFormatting: e.target.checked,
+                })
+              }
               className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
             />
           </label>
@@ -467,6 +1157,183 @@ export function SettingsPanel({
                   aria-label="Custom trendline label"
                   className="w-full rounded border border-slate-200 bg-slate-50 px-2 py-1 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                 />
+              )}
+            </div>
+
+            <div className="flex items-center justify-between rounded-md border border-slate-200 px-3 py-2 dark:border-slate-700">
+              <label
+                htmlFor="vis-show-trendline-slope-tooltip"
+                className="cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-300"
+              >
+                Show trendline slope in tooltip
+              </label>
+              <button
+                id="vis-show-trendline-slope-tooltip"
+                type="button"
+                role="switch"
+                aria-checked={Boolean(selectedVisual.showTrendLineSlopeInTooltip)}
+                aria-label="Show trendline slope in tooltip"
+                onClick={() =>
+                  onUpdateVisual(selectedVisual.id, {
+                    showTrendLineSlopeInTooltip: !selectedVisual.showTrendLineSlopeInTooltip,
+                  })
+                }
+                className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${
+                  selectedVisual.showTrendLineSlopeInTooltip
+                    ? 'bg-blue-600 dark:bg-blue-500'
+                    : 'bg-slate-300 dark:bg-slate-600'
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
+                    selectedVisual.showTrendLineSlopeInTooltip ? 'translate-x-4' : 'translate-x-0'
+                  }`}
+                />
+              </button>
+            </div>
+
+            {/* R² & Equation + Forecast & Confidence Bands */}
+            <div className="space-y-2 rounded-md border border-slate-200 px-3 py-2 dark:border-slate-700">
+              <label className="flex cursor-pointer items-center justify-between text-xs font-medium text-slate-700 dark:text-slate-300">
+                <span>Show R² &amp; equation</span>
+                <input
+                  type="checkbox"
+                  checked={selectedVisual.showRegressionStats ?? true}
+                  onChange={(e) =>
+                    onUpdateVisual(selectedVisual.id, {
+                      showRegressionStats: e.target.checked,
+                    })
+                  }
+                  className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                />
+              </label>
+
+              <label className="flex cursor-pointer items-center justify-between text-xs font-medium text-slate-700 dark:text-slate-300">
+                <span>Forecast ahead</span>
+                <input
+                  type="checkbox"
+                  checked={Boolean(selectedVisual.showForecast)}
+                  onChange={(e) =>
+                    onUpdateVisual(selectedVisual.id, {
+                      showForecast: e.target.checked,
+                      showTrendLine: e.target.checked ? true : selectedVisual.showTrendLine,
+                      forecastSteps: selectedVisual.forecastSteps ?? 3,
+                      showConfidenceBand: selectedVisual.showConfidenceBand ?? true,
+                    })
+                  }
+                  className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                />
+              </label>
+
+              {Boolean(selectedVisual.showForecast) && (
+                <div className="space-y-1.5 border-t border-slate-100 pt-1.5 dark:border-slate-800">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <label
+                      htmlFor="vis-forecast-steps"
+                      className="text-slate-600 dark:text-slate-300"
+                    >
+                      Forecast periods
+                    </label>
+                    <select
+                      id="vis-forecast-steps"
+                      value={selectedVisual.forecastSteps ?? 3}
+                      onChange={(e) =>
+                        onUpdateVisual(selectedVisual.id, {
+                          forecastSteps: Number(e.target.value),
+                        })
+                      }
+                      className="rounded border border-slate-200 bg-white px-2 py-1 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                    >
+                      {[1, 2, 3, 4, 5, 6, 8, 12].map((n) => (
+                        <option key={n} value={n}>
+                          +{n}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <label className="flex cursor-pointer items-center justify-between text-xs text-slate-600 dark:text-slate-300">
+                    <span>95% confidence band</span>
+                    <input
+                      type="checkbox"
+                      checked={selectedVisual.showConfidenceBand ?? true}
+                      onChange={(e) =>
+                        onUpdateVisual(selectedVisual.id, {
+                          showConfidenceBand: e.target.checked,
+                        })
+                      }
+                      className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                    />
+                  </label>
+                </div>
+              )}
+            </div>
+
+            {/* Anomaly Detection */}
+            <div className="space-y-1.5 rounded-md border border-slate-200 px-3 py-2 dark:border-slate-700">
+              <label
+                htmlFor="vis-anomaly-method"
+                className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+              >
+                Anomaly detection
+              </label>
+              <select
+                id="vis-anomaly-method"
+                value={selectedVisual.anomalyDetection ?? 'none'}
+                onChange={(e) => {
+                  const method = e.target.value as AnomalyMethod;
+                  onUpdateVisual(selectedVisual.id, {
+                    anomalyDetection: method,
+                    anomalyThreshold:
+                      method === 'zscore' ? 2.0 : method === 'iqr' ? 1.5 : undefined,
+                  });
+                }}
+                className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+              >
+                <option value="none">Off</option>
+                <option value="zscore">Z-score</option>
+                <option value="iqr">IQR fences</option>
+              </select>
+
+              {(selectedVisual.anomalyDetection ?? 'none') !== 'none' && (
+                <div className="flex items-center justify-between gap-2 pt-1 text-xs">
+                  <label
+                    htmlFor="vis-anomaly-threshold"
+                    className="text-slate-600 dark:text-slate-300"
+                  >
+                    {selectedVisual.anomalyDetection === 'zscore'
+                      ? 'Z threshold'
+                      : 'IQR multiplier'}
+                  </label>
+                  <select
+                    id="vis-anomaly-threshold"
+                    value={
+                      selectedVisual.anomalyThreshold ??
+                      (selectedVisual.anomalyDetection === 'zscore' ? 2.0 : 1.5)
+                    }
+                    onChange={(e) =>
+                      onUpdateVisual(selectedVisual.id, {
+                        anomalyThreshold: Number(e.target.value),
+                      })
+                    }
+                    className="rounded border border-slate-200 bg-white px-2 py-1 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  >
+                    {selectedVisual.anomalyDetection === 'zscore' ? (
+                      <>
+                        <option value={1.5}>1.5σ (sensitive)</option>
+                        <option value={2.0}>2.0σ (standard)</option>
+                        <option value={2.5}>2.5σ (strict)</option>
+                        <option value={3.0}>3.0σ (extreme)</option>
+                      </>
+                    ) : (
+                      <>
+                        <option value={1.0}>1.0× IQR (sensitive)</option>
+                        <option value={1.5}>1.5× IQR (standard)</option>
+                        <option value={2.0}>2.0× IQR (strict)</option>
+                      </>
+                    )}
+                  </select>
+                </div>
               )}
             </div>
 
@@ -716,6 +1583,31 @@ export function SettingsPanel({
             Color theme
           </span>
           <div className="grid grid-cols-3 gap-1.5">
+            {(() => {
+              const followsGlobal =
+                !selectedVisual.colorPalette ||
+                selectedVisual.colorPalette === 'theme' ||
+                isGlobalColorSchemeId(selectedVisual.colorPalette);
+              return (
+                <button
+                  type="button"
+                  onClick={() => onUpdateVisual(selectedVisual.id, { colorPalette: 'theme' })}
+                  title={`Follow global palette (${scheme.label})`}
+                  aria-pressed={followsGlobal}
+                  className={`flex items-center gap-1.5 rounded-md border px-2 py-1.5 text-xs transition-colors ${
+                    followsGlobal
+                      ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-blue-400 dark:bg-blue-950/60 dark:text-blue-200'
+                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                  }`}
+                >
+                  <span
+                    className="h-3 w-3 shrink-0 rounded-full border border-black/10 dark:border-white/20"
+                    style={{ backgroundColor: globalPalette.primary }}
+                  />
+                  <span className="truncate text-[11px]">{scheme.label}</span>
+                </button>
+              );
+            })()}
             {COLOR_PALETTES.map((pal) => {
               const active = selectedVisual.colorPalette === pal.id;
               return (
@@ -834,6 +1726,8 @@ export function SettingsPanel({
             </div>
           </div>
         </div>
+
+        {renderNumberFormatSection()}
 
         {/* Duplicate & Reset actions */}
         <div className="space-y-2 border-t border-slate-200 pt-3 dark:border-slate-800">

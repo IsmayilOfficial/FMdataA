@@ -1,51 +1,84 @@
-import { Check, GripVertical, Search, Trash2, X } from 'lucide-react';
-import { useMemo, useRef, useState } from 'react';
+import { Check, ChevronRight, GripVertical, RotateCcw, Search, Trash2, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Area,
+  AreaChart,
   Bar,
   BarChart,
   CartesianGrid,
   Cell,
+  ComposedChart,
+  Funnel,
+  FunnelChart,
+  LabelList,
   Legend,
   Line,
-  LineChart,
   Pie,
   PieChart,
   ReferenceLine,
   ResponsiveContainer,
+  Scatter,
+  ScatterChart,
   Tooltip,
+  Treemap,
   XAxis,
   YAxis,
 } from 'recharts';
 import {
   ActiveFilter,
-  AggregatedDatum,
+  ColumnNumberFormat,
   ColumnSchema,
+  ComboDatum,
+  CorrelationMatrixCell,
   DataRow,
   DateGranularity,
+  HeatmapCellDatum,
+  MeasureDef,
+  ScatterPointDatum,
   TrendLineType,
   VisualConfig,
+  WaterfallDatum,
   YAxisNumberFormat,
+  isNumericColumnType,
 } from '../types/bi';
 import {
-  aggregateData,
-  computeKpiValue,
-  filterRows,
+  CrossHighlightedDatum,
+  VisualAggregationResult,
+  computeVisualAggregation,
   formatMetricValue,
 } from '../utils/aggregator';
+import {
+  AnomalyMethod,
+  advanceDrillPath,
+  computeTrendRegression,
+  detectLineAnomalies,
+} from '../utils/analyticsMath';
+import { useRechartsTheme } from '../context/RechartsThemeContext';
+import {
+  buildAccessibleTableModel,
+  buildChartAriaSummary,
+  computeKeyboardMoveOrResize,
+} from '../utils/chartAccessibility';
+import { dataEngineClient } from '../utils/dataEngineClient';
 import { clampColStart } from '../utils/gridSnapping';
-import { getPalette } from '../utils/palettes';
 
 interface VisualCardProps {
   visual: VisualConfig;
+  datasetKey?: string;
   columns: ColumnSchema[];
+  measures?: MeasureDef[];
   rows: DataRow[];
   filters: ActiveFilter[];
+  columnFormats?: Record<string, ColumnNumberFormat>;
   slicerVisualIds?: string[];
   isSelected: boolean;
   isDark: boolean;
+  isReadOnly?: boolean;
   gridContainerWidth: number;
+  zoomScale?: number;
   onSelect: (visualId: string) => void;
   onUpdate: (visualId: string, patch: Partial<VisualConfig>) => void;
+  onMoveOrder?: (visualId: string, direction: -1 | 1) => void;
   onRemove: (visualId: string) => void;
   onToggleFilter: (
     sourceVisualId: string,
@@ -89,49 +122,173 @@ const MD_COL_SPAN_CLASSES: Record<number, string> = {
 };
 
 const SNAP_COLS = [3, 4, 6, 8, 9, 12];
+const WORKER_AGGREGATION_THRESHOLD = 5_000;
 
-interface CrossHighlightedDatum extends AggregatedDatum {
-  baselineValue: number;
-  baselineCount: number;
-  remainderValue: number;
-  filteredCount: number;
-  isHighlighted: boolean;
+interface TooltipPayloadDatum extends CrossHighlightedDatum {
+  trendValue?: number;
+  trendSlope?: number;
+  trendLineType?: TrendLineType;
+  trendFormulaLabel?: string;
+  isForecastPoint?: boolean;
+  forecastValue?: number;
+  confidenceLower?: number;
+  confidenceUpper?: number;
+  isAnomaly?: boolean;
+  anomalyMethod?: AnomalyMethod;
+  anomalyScore?: number;
+  anomalyDirection?: 'high' | 'low' | 'normal';
+}
+
+interface TrendlineTooltipMetadata {
+  enabled: boolean;
+  showSlope: boolean;
+  trendType: TrendLineType;
+  seriesName: string;
+  slope: number | null;
+  formulaLabel: string;
 }
 
 interface CustomTooltipProps {
   active?: boolean;
-  payload?: Array<{ payload: CrossHighlightedDatum }>;
+  payload?: Array<{
+    dataKey?: string | number;
+    name?: string;
+    value?: number | null;
+    payload: TooltipPayloadDatum;
+  }>;
   aggregation: VisualConfig['aggregation'];
   valueLabel: string;
+  columnFormat?: ColumnNumberFormat;
+  trendlineMetadata?: TrendlineTooltipMetadata;
 }
 
-function ChartTooltip({ active, payload, aggregation, valueLabel }: CustomTooltipProps) {
+function formatTrendSlopeValue(
+  slope: number,
+  aggregation: VisualConfig['aggregation'],
+  columnFormat?: ColumnNumberFormat
+): string {
+  if (!Number.isFinite(slope) || Math.abs(slope) < 1e-12) {
+    return formatMetricValue(0, aggregation, false, columnFormat);
+  }
+  const absSlope = Math.abs(slope);
+  const sign = slope > 0 ? '+' : '-';
+  if (absSlope < 0.01) {
+    const prefix = columnFormat?.prefix ?? '';
+    const suffix = columnFormat?.suffix ?? '';
+    const tiny = absSlope.toFixed(4).replace(/0+$/, '').replace(/\.$/, '');
+    return `${sign}${prefix}${tiny}${suffix}`;
+  }
+  return `${sign}${formatMetricValue(absSlope, aggregation, false, columnFormat)}`;
+}
+
+function ChartTooltip({
+  active,
+  payload,
+  aggregation,
+  valueLabel,
+  columnFormat,
+  trendlineMetadata,
+}: CustomTooltipProps) {
   if (!active || !payload || payload.length === 0) return null;
   const item = payload[0].payload;
   const hasBaselineDiff =
+    !item.isForecastPoint &&
     Number.isFinite(item.baselineValue) &&
     (Math.abs(item.baselineValue - item.value) > 1e-6 ||
       item.baselineCount !== item.filteredCount);
 
+  const showSlopeMeta = Boolean(trendlineMetadata?.enabled && trendlineMetadata.showSlope);
+  const resolvedSlope =
+    typeof item.trendSlope === 'number' && Number.isFinite(item.trendSlope)
+      ? item.trendSlope
+      : typeof trendlineMetadata?.slope === 'number' && Number.isFinite(trendlineMetadata.slope)
+        ? trendlineMetadata.slope
+        : null;
+  const resolvedTrendValue =
+    typeof item.trendValue === 'number' && Number.isFinite(item.trendValue)
+      ? item.trendValue
+      : null;
+
   return (
     <div className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs shadow-sm dark:border-slate-700 dark:bg-slate-900">
-      <p className="font-medium text-slate-900 dark:text-slate-100">{item.label}</p>
-      <p className="mt-1 font-mono text-slate-700 tabular-nums dark:text-slate-300">
-        {hasBaselineDiff ? 'Highlighted' : valueLabel}:{' '}
-        <span className="font-semibold text-slate-900 dark:text-white">
-          {formatMetricValue(item.value, aggregation, false)}
-        </span>
+      <p className="font-medium text-slate-900 dark:text-slate-100">
+        {item.label}
+        {item.isForecastPoint && (
+          <span className="ml-1.5 text-[10px] font-normal text-blue-600 dark:text-blue-400">
+            (Forecast)
+          </span>
+        )}
       </p>
-      {hasBaselineDiff && (
-        <p className="mt-0.5 font-mono text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
-          Total: {formatMetricValue(item.baselineValue, aggregation, false)}
+
+      {item.isForecastPoint && typeof item.forecastValue === 'number' ? (
+        <div className="mt-1 space-y-0.5">
+          <p className="font-mono text-slate-700 tabular-nums dark:text-slate-300">
+            Predicted:{' '}
+            <span className="font-semibold text-slate-900 dark:text-white">
+              {formatMetricValue(item.forecastValue, aggregation, false, columnFormat)}
+            </span>
+          </p>
+          {typeof item.confidenceLower === 'number' && typeof item.confidenceUpper === 'number' && (
+            <p className="font-mono text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
+              95% CI: {formatMetricValue(item.confidenceLower, aggregation, true, columnFormat)} –{' '}
+              {formatMetricValue(item.confidenceUpper, aggregation, true, columnFormat)}
+            </p>
+          )}
+        </div>
+      ) : (
+        <>
+          <p className="mt-1 font-mono text-slate-700 tabular-nums dark:text-slate-300">
+            {hasBaselineDiff ? 'Highlighted' : valueLabel}:{' '}
+            <span className="font-semibold text-slate-900 dark:text-white">
+              {formatMetricValue(item.value, aggregation, false, columnFormat)}
+            </span>
+          </p>
+          {hasBaselineDiff && (
+            <p className="mt-0.5 font-mono text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
+              Total: {formatMetricValue(item.baselineValue, aggregation, false, columnFormat)}
+            </p>
+          )}
+        </>
+      )}
+
+      {item.isAnomaly && (
+        <p className="mt-1 font-medium text-rose-600 dark:text-rose-400">
+          Anomaly ({item.anomalyDirection === 'high' ? 'spike' : 'drop'}
+          {item.anomalyMethod === 'zscore' && typeof item.anomalyScore === 'number'
+            ? ` · Z=${item.anomalyScore >= 0 ? '+' : ''}${item.anomalyScore.toFixed(2)}`
+            : ' · outside IQR fence'}
+          )
         </p>
       )}
-      <p className="mt-0.5 text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
-        {hasBaselineDiff
-          ? `${item.filteredCount.toLocaleString()} of ${item.baselineCount.toLocaleString()} rows`
-          : `${item.count.toLocaleString()} ${item.count === 1 ? 'row' : 'rows'}`}
-      </p>
+
+      {showSlopeMeta && resolvedSlope !== null && (
+        <div className="mt-1.5 space-y-0.5 border-t border-slate-100 pt-1 text-[11px] dark:border-slate-800">
+          <p className="flex items-center justify-between gap-3 text-slate-600 dark:text-slate-300">
+            <span className="text-slate-500 dark:text-slate-400">
+              {trendlineMetadata?.trendType === 'linear' ? 'Trend slope' : 'Instant slope'}:
+            </span>
+            <span className="font-mono font-semibold text-slate-900 tabular-nums dark:text-white">
+              {formatTrendSlopeValue(resolvedSlope, aggregation, columnFormat)} / pt
+            </span>
+          </p>
+          {resolvedTrendValue !== null && (
+            <p className="flex items-center justify-between gap-3 text-[10px] text-slate-500 dark:text-slate-400">
+              <span>{trendlineMetadata?.seriesName ?? 'Trend'}</span>
+              <span className="font-mono tabular-nums">
+                {formatMetricValue(resolvedTrendValue, aggregation, false, columnFormat)}
+              </span>
+            </p>
+          )}
+        </div>
+      )}
+
+      {!item.isForecastPoint && (
+        <p className="mt-0.5 text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
+          {hasBaselineDiff
+            ? `${item.filteredCount.toLocaleString()} of ${item.baselineCount.toLocaleString()} rows`
+            : `${item.count.toLocaleString()} ${item.count === 1 ? 'row' : 'rows'}`}
+        </p>
+      )}
     </div>
   );
 }
@@ -139,7 +296,8 @@ function ChartTooltip({ active, payload, aggregation, valueLabel }: CustomToolti
 function formatLineYAxisTick(
   value: number,
   format: YAxisNumberFormat,
-  aggregation: VisualConfig['aggregation']
+  aggregation: VisualConfig['aggregation'],
+  columnFormat?: ColumnNumberFormat
 ): string {
   if (!Number.isFinite(value)) return '0';
   switch (format) {
@@ -161,173 +319,205 @@ function formatLineYAxisTick(
       }).format(value);
     case 'none':
     default:
-      return formatMetricValue(value, aggregation, false);
+      return formatMetricValue(value, aggregation, false, columnFormat);
   }
 }
 
-function solveLinearSystem3x3(matrix: number[][], rhs: number[]): [number, number, number] | null {
-  const a = matrix.map((row, idx) => [...row, rhs[idx]]);
-  for (let col = 0; col < 3; col++) {
-    let pivotRow = col;
-    for (let r = col + 1; r < 3; r++) {
-      if (Math.abs(a[r][col]) > Math.abs(a[pivotRow][col])) {
-        pivotRow = r;
-      }
-    }
-    if (Math.abs(a[pivotRow][col]) < 1e-12) return null;
-    if (pivotRow !== col) {
-      [a[col], a[pivotRow]] = [a[pivotRow], a[col]];
-    }
-    const pivot = a[col][col];
-    for (let c = col; c < 4; c++) {
-      a[col][c] /= pivot;
-    }
-    for (let r = 0; r < 3; r++) {
-      if (r === col) continue;
-      const factor = a[r][col];
-      for (let c = col; c < 4; c++) {
-        a[r][c] -= factor * a[col][c];
-      }
-    }
-  }
-  const c0 = a[0][3];
-  const c1 = a[1][3];
-  const c2 = a[2][3];
-  if (!Number.isFinite(c0) || !Number.isFinite(c1) || !Number.isFinite(c2)) return null;
-  return [c0, c1, c2];
-}
-
-function computeTrendRegression(
-  chartData: AggregatedDatum[],
-  trendType: TrendLineType,
-  aggregation: VisualConfig['aggregation']
-): {
-  values: number[];
-  meanValue: number;
-  formulaLabel: string;
-  seriesName: string;
-} {
-  const n = chartData.length;
-  if (n === 0) {
-    return { values: [], meanValue: 0, formulaLabel: '', seriesName: 'Linear trend' };
-  }
-
-  const meanX = (n - 1) / 2;
-  const meanValue = chartData.reduce((acc, d) => acc + d.value, 0) / n;
-
-  const computeLinear = () => {
-    let num = 0;
-    let den = 0;
-    for (let i = 0; i < n; i++) {
-      const dx = i - meanX;
-      num += dx * (chartData[i].value - meanValue);
-      den += dx * dx;
-    }
-    const slope = den > 0 ? num / den : 0;
-    const intercept = meanValue - slope * meanX;
-    const slopeStr = `${slope < 0 ? '-' : ''}${formatMetricValue(Math.abs(slope), aggregation, true)}`;
-    const interceptOp = intercept < 0 ? '-' : '+';
-    const interceptStr = formatMetricValue(Math.abs(intercept), aggregation, true);
+function getCorrelationAppearance(
+  r: number | null,
+  isDark: boolean
+): { backgroundColor: string; textColor: string } {
+  if (r === null || !Number.isFinite(r)) {
     return {
-      values: chartData.map((_, idx) => intercept + slope * idx),
-      meanValue,
-      formulaLabel: `y = ${slopeStr}x ${interceptOp} ${interceptStr}`,
-      seriesName: 'Linear trend',
+      backgroundColor: isDark ? 'rgba(30,41,59,0.5)' : 'rgba(241,245,249,0.9)',
+      textColor: isDark ? '#94a3b8' : '#64748b',
     };
+  }
+  const absR = Math.min(1, Math.abs(r));
+  const alpha = 0.12 + absR * 0.78;
+  // Positive: emerald/teal, Negative: rose
+  const rgb = r >= 0 ? { r: 16, g: 185, b: 129 } : { r: 244, g: 63, b: 94 };
+  const bgR = isDark ? 15 : 255;
+  const bgG = isDark ? 23 : 255;
+  const bgB = isDark ? 42 : 255;
+  const compR = rgb.r * alpha + bgR * (1 - alpha);
+  const compG = rgb.g * alpha + bgG * (1 - alpha);
+  const compB = rgb.b * alpha + bgB * (1 - alpha);
+  const lum =
+    0.2126 * relativeLuminanceChannel(compR) +
+    0.7152 * relativeLuminanceChannel(compG) +
+    0.0722 * relativeLuminanceChannel(compB);
+  const contrastWhite = 1.05 / (lum + 0.05);
+  const contrastDark = (lum + 0.05) / (0.008 + 0.05);
+  return {
+    backgroundColor: `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${alpha.toFixed(3)})`,
+    textColor: contrastWhite >= contrastDark ? '#ffffff' : '#0f172a',
   };
+}
 
-  if (trendType === 'exponential') {
-    const positivePoints = chartData
-      .map((d, idx) => ({ x: idx, y: d.value }))
-      .filter((p) => p.y > 0);
-    if (positivePoints.length >= 2) {
-      const m = positivePoints.length;
-      const avgX = positivePoints.reduce((acc, p) => acc + p.x, 0) / m;
-      const avgLnY = positivePoints.reduce((acc, p) => acc + Math.log(p.y), 0) / m;
-      let num = 0;
-      let den = 0;
-      for (const p of positivePoints) {
-        const dx = p.x - avgX;
-        num += dx * (Math.log(p.y) - avgLnY);
-        den += dx * dx;
-      }
-      const b = den > 0 ? num / den : 0;
-      const lnA = avgLnY - b * avgX;
-      const a = Math.exp(lnA);
-      const predicted = chartData.map((_, idx) => a * Math.exp(b * idx));
-      if (Number.isFinite(a) && Number.isFinite(b) && predicted.every(Number.isFinite)) {
-        const aStr = formatMetricValue(a, aggregation, true);
-        const bStr = b.toFixed(3);
-        return {
-          values: predicted,
-          meanValue,
-          formulaLabel: `y = ${aStr}e^(${bStr}x)`,
-          seriesName: 'Exponential trend',
-        };
-      }
-    }
-    return computeLinear();
+interface CustomTreemapContentProps {
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+  index?: number;
+  name?: string;
+  value?: number;
+  key?: string;
+  colors: string[];
+  formattedValue?: string;
+  isHighlighted?: boolean;
+  onSelectKey?: (key: string) => void;
+}
+
+function CustomTreemapTile(props: CustomTreemapContentProps) {
+  const {
+    x = 0,
+    y = 0,
+    width = 0,
+    height = 0,
+    index = 0,
+    name = '',
+    colors,
+    formattedValue = '',
+    isHighlighted = true,
+    onSelectKey,
+    key: itemKey,
+  } = props;
+  if (width <= 2 || height <= 2) return null;
+  const fill = colors[index % Math.max(1, colors.length)] ?? '#2563eb';
+  const showLabel = width > 56 && height > 28;
+  const showValue = width > 70 && height > 44;
+  return (
+    <g>
+      <rect
+        x={x}
+        y={y}
+        width={width}
+        height={height}
+        rx={4}
+        ry={4}
+        fill={fill}
+        fillOpacity={isHighlighted ? 0.9 : 0.25}
+        stroke="#ffffff"
+        strokeWidth={2}
+        className="cursor-pointer"
+        onClick={(e) => {
+          e.stopPropagation();
+          if (itemKey && onSelectKey) onSelectKey(itemKey);
+        }}
+      />
+      {showLabel && (
+        <text
+          x={x + 8}
+          y={y + 18}
+          fill="#ffffff"
+          fontSize={11}
+          fontWeight={600}
+          className="pointer-events-none select-none"
+        >
+          {name.length > Math.floor(width / 7)
+            ? `${name.slice(0, Math.max(4, Math.floor(width / 7) - 1))}…`
+            : name}
+        </text>
+      )}
+      {showValue && formattedValue && (
+        <text
+          x={x + 8}
+          y={y + 34}
+          fill="rgba(255,255,255,0.9)"
+          fontSize={10}
+          className="pointer-events-none font-mono select-none"
+        >
+          {formattedValue}
+        </text>
+      )}
+    </g>
+  );
+}
+
+function hexToRgb(hex: string): { r: number; g: number; b: number } {
+  const clean = hex.replace('#', '').trim();
+  const normalized =
+    clean.length === 3
+      ? clean
+          .split('')
+          .map((ch) => ch + ch)
+          .join('')
+      : clean;
+  if (!/^[0-9a-fA-F]{6}$/.test(normalized)) {
+    return { r: 37, g: 99, b: 235 };
   }
+  return {
+    r: parseInt(normalized.slice(0, 2), 16),
+    g: parseInt(normalized.slice(2, 4), 16),
+    b: parseInt(normalized.slice(4, 6), 16),
+  };
+}
 
-  if (trendType === 'polynomial' && n >= 3) {
-    let s0 = n;
-    let s1 = 0;
-    let s2 = 0;
-    let s3 = 0;
-    let s4 = 0;
-    let t0 = 0;
-    let t1 = 0;
-    let t2 = 0;
-    for (let i = 0; i < n; i++) {
-      const x = i;
-      const x2 = x * x;
-      const y = chartData[i].value;
-      s1 += x;
-      s2 += x2;
-      s3 += x2 * x;
-      s4 += x2 * x2;
-      t0 += y;
-      t1 += x * y;
-      t2 += x2 * y;
-    }
-    const solved = solveLinearSystem3x3(
-      [
-        [s0, s1, s2],
-        [s1, s2, s3],
-        [s2, s3, s4],
-      ],
-      [t0, t1, t2]
-    );
-    if (solved) {
-      const [c, b, a] = solved;
-      const aStr = `${a < 0 ? '-' : ''}${formatMetricValue(Math.abs(a), aggregation, true)}`;
-      const bOp = b < 0 ? '-' : '+';
-      const bStr = formatMetricValue(Math.abs(b), aggregation, true);
-      const cOp = c < 0 ? '-' : '+';
-      const cStr = formatMetricValue(Math.abs(c), aggregation, true);
-      return {
-        values: chartData.map((_, idx) => a * idx * idx + b * idx + c),
-        meanValue,
-        formulaLabel: `y = ${aStr}x² ${bOp} ${bStr}x ${cOp} ${cStr}`,
-        seriesName: 'Polynomial trend',
-      };
-    }
-  }
+function relativeLuminanceChannel(channel255: number): number {
+  const c = channel255 / 255;
+  return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+}
 
-  return computeLinear();
+function getHeatmapCellAppearance(
+  value: number,
+  minValue: number,
+  maxValue: number,
+  primaryHex: string,
+  isDark: boolean
+): { backgroundColor: string; textColor: string; ratio: number } {
+  const { r, g, b } = hexToRgb(primaryHex);
+  const span = maxValue - minValue;
+  const ratio =
+    span > 1e-12
+      ? Math.max(0, Math.min(1, (value - minValue) / span))
+      : maxValue === 0
+        ? 0.15
+        : 0.65;
+
+  const alpha = 0.1 + ratio * 0.82;
+  const bgR = isDark ? 15 : 255;
+  const bgG = isDark ? 23 : 255;
+  const bgB = isDark ? 42 : 255;
+
+  const compR = r * alpha + bgR * (1 - alpha);
+  const compG = g * alpha + bgG * (1 - alpha);
+  const compB = b * alpha + bgB * (1 - alpha);
+
+  const lum =
+    0.2126 * relativeLuminanceChannel(compR) +
+    0.7152 * relativeLuminanceChannel(compG) +
+    0.0722 * relativeLuminanceChannel(compB);
+
+  const darkInkLum = 0.008;
+  const contrastWhite = 1.05 / (lum + 0.05);
+  const contrastDark = (lum + 0.05) / (darkInkLum + 0.05);
+
+  return {
+    backgroundColor: `rgba(${r}, ${g}, ${b}, ${alpha.toFixed(3)})`,
+    textColor: contrastWhite >= contrastDark ? '#ffffff' : '#0f172a',
+    ratio,
+  };
 }
 
 export function VisualCard({
   visual,
+  datasetKey = 'active',
   columns,
+  measures = [],
   rows,
   filters,
+  columnFormats = {},
   slicerVisualIds,
   isSelected,
   isDark,
+  isReadOnly = false,
   gridContainerWidth,
+  zoomScale = 1,
   onSelect,
   onUpdate,
+  onMoveOrder,
   onRemove,
   onToggleFilter,
   onClearVisualFilter,
@@ -344,6 +534,15 @@ export function VisualCard({
   const [titleDraft, setTitleDraft] = useState(visual.title);
   const [slicerSearch, setSlicerSearch] = useState('');
   const [isResizing, setIsResizing] = useState(false);
+  const [workerAggResult, setWorkerAggResult] = useState<VisualAggregationResult | null>(null);
+  const [isComputingWorker, setIsComputingWorker] = useState(false);
+  const [hoveredHeatmapCell, setHoveredHeatmapCell] = useState<{
+    rowLabel: string;
+    colLabel: string;
+    cell: HeatmapCellDatum;
+  } | null>(null);
+  const [hoveredCorrelationCell, setHoveredCorrelationCell] =
+    useState<CorrelationMatrixCell | null>(null);
   const resizeStartRef = useRef<{
     startX: number;
     startY: number;
@@ -351,18 +550,17 @@ export function VisualCard({
     startHeight: number;
   } | null>(null);
 
-  const palette = getPalette(visual.colorPalette);
+  const rechartsTheme = useRechartsTheme();
+  const palette = rechartsTheme.resolveVisualPalette(visual.colorPalette);
 
   const slicerIdSet = useMemo(() => new Set(slicerVisualIds ?? []), [slicerVisualIds]);
 
   const externalFilters = useMemo(
-    () => filters.filter((f) => f.sourceVisualId !== visual.id && f.values.length > 0),
+    () =>
+      filters.filter(
+        (f) => f.sourceVisualId !== visual.id && (f.values.length > 0 || Boolean(f.relativePreset))
+      ),
     [filters, visual.id]
-  );
-
-  const externalSlicerFilters = useMemo(
-    () => externalFilters.filter((f) => slicerIdSet.has(f.sourceVisualId)),
-    [externalFilters, slicerIdSet]
   );
 
   const externalHighlightFilters = useMemo(
@@ -372,18 +570,6 @@ export function VisualCard({
 
   const hasCrossHighlight = externalHighlightFilters.length > 0;
 
-  // Baseline rows respect slicer filters, while chart selections cross-highlight
-  const baselineRows = useMemo(
-    () => filterRows(rows, columns, externalSlicerFilters, visual.id),
-    [rows, columns, externalSlicerFilters, visual.id]
-  );
-
-  // Rows filtered by every OTHER visual (slicers + chart selections)
-  const crossFilteredRows = useMemo(
-    () => filterRows(rows, columns, filters, visual.id),
-    [rows, columns, filters, visual.id]
-  );
-
   // Active selections initiated by THIS visual
   const ownFilter = useMemo(
     () => filters.find((f) => f.sourceVisualId === visual.id),
@@ -392,11 +578,13 @@ export function VisualCard({
   const selectedKeys = useMemo(() => new Set(ownFilter?.values ?? []), [ownFilter]);
   const hasOwnSelection = selectedKeys.size > 0;
 
+  const activeMeasure = measures.find((m) => m.name === visual.valueField);
   const categoryCol = columns.find((c) => c.name === visual.categoryField);
   const effectiveCategoryField = categoryCol?.name ?? columns[0]?.name ?? '';
   const effectiveValueField =
+    activeMeasure?.name ??
     columns.find((c) => c.name === visual.valueField)?.name ??
-    columns.find((c) => c.type === 'number')?.name ??
+    columns.find((c) => isNumericColumnType(c.type))?.name ??
     columns[0]?.name ??
     '';
 
@@ -408,97 +596,99 @@ export function VisualCard({
     [externalHighlightFilters, effectiveCategoryField, visual.dateGranularity]
   );
 
-  const baselineKpiResult = useMemo(
-    () => computeKpiValue(baselineRows, effectiveValueField, visual.aggregation),
-    [baselineRows, effectiveValueField, visual.aggregation]
-  );
+  const shouldUseWorker = rows.length >= WORKER_AGGREGATION_THRESHOLD;
 
-  const kpiResult = useMemo(
-    () => computeKpiValue(crossFilteredRows, effectiveValueField, visual.aggregation),
-    [crossFilteredRows, effectiveValueField, visual.aggregation]
-  );
-
-  const chartData = useMemo<CrossHighlightedDatum[]>(() => {
-    if (visual.type === 'kpi') return [];
-    const sortMode =
-      visual.sortMode ?? (categoryCol?.type === 'date' ? 'label-asc' : 'value-desc');
-    const baselineAgg = aggregateData(
-      baselineRows,
+  const syncAggResult = useMemo<VisualAggregationResult | null>(() => {
+    if (shouldUseWorker) return null;
+    return computeVisualAggregation(
+      rows,
       columns,
-      effectiveCategoryField,
-      effectiveValueField,
-      visual.aggregation,
-      visual.dateGranularity,
-      sortMode
+      visual,
+      filters,
+      slicerVisualIds ?? [],
+      measures
     );
+  }, [shouldUseWorker, rows, columns, visual, filters, slicerVisualIds, measures]);
 
-    if (!hasCrossHighlight) {
-      return baselineAgg.map((item) => ({
-        ...item,
-        baselineValue: item.value,
-        baselineCount: item.count,
-        remainderValue: 0,
-        filteredCount: item.count,
-        isHighlighted: !hasOwnSelection || selectedKeys.has(item.key),
-      }));
+  useEffect(() => {
+    if (!shouldUseWorker) {
+      setWorkerAggResult(null);
+      setIsComputingWorker(false);
+      return;
     }
 
-    const filteredAgg = aggregateData(
-      crossFilteredRows,
-      columns,
-      effectiveCategoryField,
-      effectiveValueField,
-      visual.aggregation,
-      visual.dateGranularity,
-      sortMode
-    );
-    const filteredMap = new Map(filteredAgg.map((d) => [d.key, d]));
-    const supportsStackedRemainder =
-      visual.aggregation === 'sum' || visual.aggregation === 'count';
+    let cancelled = false;
+    setIsComputingWorker(true);
 
-    return baselineAgg.map((base) => {
-      const match = filteredMap.get(base.key);
-      const filteredVal = match ? match.value : 0;
-      const filteredCount = match ? match.count : 0;
-      const matchesOwn = !hasOwnSelection || selectedKeys.has(base.key);
-      const isHighlighted = filteredCount > 0 && matchesOwn;
-      const remainderValue =
-        supportsStackedRemainder &&
-        base.value >= 0 &&
-        filteredVal >= 0 &&
-        filteredVal <= base.value
-          ? base.value - filteredVal
-          : 0;
+    dataEngineClient
+      .computeVisual(datasetKey, columns, rows, visual, filters, slicerVisualIds ?? [], measures)
+      .then((res) => {
+        if (!cancelled) {
+          setWorkerAggResult(res);
+          setIsComputingWorker(false);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          // Fallback safely if worker cannot respond
+          const fallback = computeVisualAggregation(
+            rows,
+            columns,
+            visual,
+            filters,
+            slicerVisualIds ?? [],
+            measures
+          );
+          setWorkerAggResult(fallback);
+          setIsComputingWorker(false);
+        }
+      });
 
-      return {
-        ...base,
-        value: filteredVal,
-        count: filteredCount,
-        baselineValue: base.value,
-        baselineCount: base.count,
-        remainderValue,
-        filteredCount,
-        isHighlighted,
-      };
-    });
-  }, [
-    visual.type,
-    visual.sortMode,
-    visual.aggregation,
-    visual.dateGranularity,
-    categoryCol?.type,
-    baselineRows,
-    crossFilteredRows,
-    columns,
-    effectiveCategoryField,
-    effectiveValueField,
-    hasCrossHighlight,
-    hasOwnSelection,
-    selectedKeys,
-  ]);
+    return () => {
+      cancelled = true;
+    };
+  }, [shouldUseWorker, datasetKey, columns, rows, visual, filters, slicerVisualIds, measures]);
+
+  const activeAggResult = shouldUseWorker ? workerAggResult : syncAggResult;
+  const baselineRowCount = activeAggResult?.baselineRowCount ?? 0;
+  const filteredRowCount = activeAggResult?.filteredRowCount ?? 0;
+  const baselineKpiResult = activeAggResult?.baselineKpiResult ?? { value: 0, count: 0 };
+  const kpiResult = activeAggResult?.kpiResult ?? { value: 0, count: 0 };
+  const chartData = activeAggResult?.chartData ?? [];
+  const heatmapData = activeAggResult?.heatmapData;
+  const correlationData = activeAggResult?.correlationData;
+  const stackedData = activeAggResult?.stackedData ?? [];
+  const stackedSeriesKeys = activeAggResult?.stackedSeriesKeys ?? [];
+  const comboData = activeAggResult?.comboData ?? [];
+  const scatterData = activeAggResult?.scatterData ?? [];
+  const waterfallData = activeAggResult?.waterfallData ?? [];
+  const sparklineField = activeAggResult?.sparklineField;
+  const effectiveDateGranularity =
+    activeAggResult?.effectiveDateGranularity ?? visual.dateGranularity;
+  const resolvedSecondaryValueField =
+    activeAggResult?.effectiveSecondaryValueField ?? visual.secondaryValueField ?? effectiveValueField;
+
+  const canDrill =
+    Boolean(visual.enableDrillDown) &&
+    categoryCol?.type === 'date' &&
+    visual.type !== 'kpi' &&
+    visual.type !== 'gauge' &&
+    visual.type !== 'slicer' &&
+    visual.type !== 'scatter' &&
+    !(visual.type === 'heatmap' && visual.heatmapMode === 'correlation');
+
+  useEffect(() => {
+    setHoveredHeatmapCell(null);
+    setHoveredCorrelationCell(null);
+  }, [visual.id, heatmapData, correlationData]);
 
   const totalTableSum = useMemo(
     () => chartData.reduce((acc, d) => acc + Math.max(0, d.value), 0),
+    [chartData]
+  );
+
+  const maxAbsTableValue = useMemo(
+    () => chartData.reduce((m, d) => Math.max(m, Math.abs(d.value)), 0),
     [chartData]
   );
 
@@ -511,7 +701,14 @@ export function VisualCard({
 
   const handleItemClick = (key: string) => {
     if (!effectiveCategoryField) return;
-    onToggleFilter(visual.id, effectiveCategoryField, visual.dateGranularity, key);
+    if (canDrill && (effectiveDateGranularity === 'year' || effectiveDateGranularity === 'quarter')) {
+      const nextDrill = advanceDrillPath(visual.drillPath, key, effectiveDateGranularity);
+      if (nextDrill) {
+        onUpdate(visual.id, { drillPath: nextDrill });
+        return;
+      }
+    }
+    onToggleFilter(visual.id, effectiveCategoryField, effectiveDateGranularity, key);
   };
 
   const commitTitle = () => {
@@ -538,8 +735,9 @@ export function VisualCard({
 
     const handleMove = (moveEvent: PointerEvent) => {
       if (!resizeStartRef.current) return;
-      const dx = moveEvent.clientX - resizeStartRef.current.startX;
-      const dy = moveEvent.clientY - resizeStartRef.current.startY;
+      const safeScale = zoomScale > 0 ? zoomScale : 1;
+      const dx = (moveEvent.clientX - resizeStartRef.current.startX) / safeScale;
+      const dy = (moveEvent.clientY - resizeStartRef.current.startY) / safeScale;
 
       const colWidth = Math.max(60, (gridContainerWidth || 960) / 12);
       const rawCols = Math.round(resizeStartRef.current.startColSpan + dx / colWidth);
@@ -575,15 +773,30 @@ export function VisualCard({
   const colSpanClass = snappedColStart
     ? `${MD_COL_SPAN_CLASSES[visual.colSpan] ?? 'md:col-span-6'} lg:[grid-column:var(--col-placement)]`
     : (COL_SPAN_CLASSES[visual.colSpan] ?? 'md:col-span-6 lg:col-span-6');
-  const gridStroke = isDark ? '#1e293b' : '#f1f5f9';
-  const axisTickColor = isDark ? '#94a3b8' : '#64748b';
-  const valueLabel =
-    visual.aggregation === 'count'
+  const gridStroke = rechartsTheme.gridStroke;
+  const axisTickColor = rechartsTheme.axisTickColor;
+  const valueLabel = activeMeasure
+    ? activeMeasure.name
+    : visual.aggregation === 'count'
       ? 'Count'
       : `${AGGREGATION_LABELS[visual.aggregation]} of ${effectiveValueField}`;
 
+  const activeColumnFormat = activeMeasure
+    ? columnFormats[activeMeasure.name]
+    : visual.aggregation === 'count'
+      ? undefined
+      : columnFormats[effectiveValueField];
+
   const renderChartBody = () => {
-    if (baselineRows.length === 0 || (crossFilteredRows.length === 0 && !hasCrossHighlight)) {
+    if (!activeAggResult && isComputingWorker) {
+      return (
+        <div className="flex h-full items-center justify-center px-4 text-center text-xs text-slate-500 dark:text-slate-400">
+          Aggregating {rows.length.toLocaleString()} rows…
+        </div>
+      );
+    }
+
+    if (baselineRowCount === 0 || (filteredRowCount === 0 && !hasCrossHighlight)) {
       return (
         <div className="flex h-full items-center justify-center px-4 text-center text-xs text-slate-500 dark:text-slate-400">
           No rows match the active filters.
@@ -592,29 +805,852 @@ export function VisualCard({
     }
 
     if (visual.type === 'kpi') {
-      const formatted = formatMetricValue(kpiResult.value, visual.aggregation, false);
+      const formatted = formatMetricValue(
+        kpiResult.value,
+        visual.aggregation,
+        false,
+        activeColumnFormat
+      );
+      const hasSparkline = chartData.length >= 2;
+      const sparkGradId = `kpi_spark_${visual.id.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+
       return (
-        <div className="flex h-full flex-col justify-between px-4 py-3">
+        <div className="flex h-full flex-col justify-between gap-1 px-4 py-2.5">
           <div>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              {AGGREGATION_LABELS[visual.aggregation]} of {effectiveValueField || 'rows'}
+            <p className="truncate text-xs text-slate-500 dark:text-slate-400">
+              {activeMeasure
+                ? activeMeasure.name
+                : `${AGGREGATION_LABELS[visual.aggregation]} of ${effectiveValueField || 'rows'}`}
             </p>
             <p
-              className="mt-2 font-display text-3xl font-bold tracking-tight tabular-nums"
+              className="mt-1 font-display text-2xl font-bold tracking-tight tabular-nums sm:text-3xl"
               style={{ color: palette.primary }}
             >
               {formatted}
             </p>
           </div>
-          <p className="text-xs text-slate-500 tabular-nums dark:text-slate-400">
-            Based on {kpiResult.count.toLocaleString()}{' '}
-            {hasCrossHighlight && baselineKpiResult.count !== kpiResult.count
-              ? `of ${baselineKpiResult.count.toLocaleString()} records`
-              : kpiResult.count === 1
-                ? 'record'
-                : 'records'}
-          </p>
+
+          {hasSparkline && (
+            <div
+              className="min-h-[36px] flex-1"
+              aria-label={`Trend of ${effectiveValueField || 'rows'} by ${sparklineField ?? 'date'} (${visual.dateGranularity})`}
+            >
+              <ResponsiveContainer width="100%" height="100%">
+                <AreaChart data={chartData} margin={{ top: 4, right: 2, left: 2, bottom: 2 }}>
+                  <defs>
+                    <linearGradient id={sparkGradId} x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="5%" stopColor={palette.primary} stopOpacity={0.28} />
+                      <stop offset="95%" stopColor={palette.primary} stopOpacity={0.02} />
+                    </linearGradient>
+                  </defs>
+                  <Tooltip
+                    cursor={{ stroke: axisTickColor, strokeDasharray: '2 2', strokeWidth: 1 }}
+                    content={
+                      <ChartTooltip
+                        aggregation={visual.aggregation}
+                        valueLabel={valueLabel}
+                        columnFormat={activeColumnFormat}
+                      />
+                    }
+                  />
+                  <Area
+                    type="monotone"
+                    dataKey="value"
+                    stroke={palette.primary}
+                    strokeWidth={1.75}
+                    fill={`url(#${sparkGradId})`}
+                    fillOpacity={1}
+                    dot={false}
+                    activeDot={{ r: 3.5, fill: palette.primary, strokeWidth: 0 }}
+                    isAnimationActive={false}
+                  />
+                </AreaChart>
+              </ResponsiveContainer>
+            </div>
+          )}
+
+          <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
+            <span className="truncate">
+              Based on {kpiResult.count.toLocaleString()}{' '}
+              {hasCrossHighlight && baselineKpiResult.count !== kpiResult.count
+                ? `of ${baselineKpiResult.count.toLocaleString()} records`
+                : kpiResult.count === 1
+                  ? 'record'
+                  : 'records'}
+            </span>
+            {hasSparkline && (
+              <span className="shrink-0 text-[10px] text-slate-400 dark:text-slate-500">
+                By {visual.dateGranularity}
+              </span>
+            )}
+          </div>
         </div>
+      );
+    }
+
+    if (visual.type === 'gauge') {
+      const currentVal = kpiResult.value;
+      const autoTarget =
+        currentVal > 0 ? Math.ceil((currentVal * 1.25) / 10) * 10 || currentVal * 1.25 : 100;
+      const targetVal =
+        typeof visual.gaugeTarget === 'number' &&
+        Number.isFinite(visual.gaugeTarget) &&
+        visual.gaugeTarget > 0
+          ? visual.gaugeTarget
+          : autoTarget;
+      const ratio = targetVal > 0 ? Math.max(0, Math.min(1, currentVal / targetVal)) : 0;
+      const pct = targetVal > 0 ? (currentVal / targetVal) * 100 : 0;
+      const gaugeData = [
+        { name: 'Achieved', value: Math.max(0, Math.min(currentVal, targetVal)) },
+        { name: 'Remaining', value: Math.max(0, targetVal - Math.max(0, currentVal)) },
+      ];
+
+      return (
+        <div className="flex h-full flex-col justify-between px-3 py-2">
+          <div className="relative min-h-0 flex-1">
+            <ResponsiveContainer width="100%" height="100%">
+              <PieChart>
+                <Pie
+                  data={gaugeData}
+                  dataKey="value"
+                  cx="50%"
+                  cy="76%"
+                  startAngle={180}
+                  endAngle={0}
+                  innerRadius="68%"
+                  outerRadius="96%"
+                  stroke="none"
+                  isAnimationActive={false}
+                >
+                  <Cell fill={palette.primary} />
+                  <Cell fill={isDark ? '#1e293b' : '#e2e8f0'} />
+                </Pie>
+              </PieChart>
+            </ResponsiveContainer>
+            <div className="pointer-events-none absolute inset-x-0 bottom-2 flex flex-col items-center">
+              <span
+                className="font-display text-xl font-bold tabular-nums sm:text-2xl"
+                style={{ color: palette.primary }}
+              >
+                {formatMetricValue(currentVal, visual.aggregation, true, activeColumnFormat)}
+              </span>
+              <span className="text-[11px] font-medium text-slate-500 tabular-nums dark:text-slate-400">
+                {pct.toFixed(1)}% of{' '}
+                {formatMetricValue(targetVal, visual.aggregation, true, activeColumnFormat)} target
+              </span>
+            </div>
+          </div>
+          <div className="flex items-center justify-between border-t border-slate-100 pt-1.5 text-[11px] text-slate-500 tabular-nums dark:border-slate-800 dark:text-slate-400">
+            <span>0</span>
+            <span>{Math.round(ratio * 100)}%</span>
+            <span>
+              {formatMetricValue(targetVal, visual.aggregation, true, activeColumnFormat)}
+            </span>
+          </div>
+        </div>
+      );
+    }
+
+    if (visual.type === 'heatmap') {
+      if (visual.heatmapMode === 'correlation') {
+        if (!correlationData || correlationData.fields.length === 0) {
+          return (
+            <div className="flex h-full items-center justify-center px-4 text-center text-xs text-slate-500 dark:text-slate-400">
+              Need at least 2 numeric columns in the dataset to compute a correlation matrix.
+            </div>
+          );
+        }
+
+        const corrMap = new Map<string, CorrelationMatrixCell>();
+        for (const c of correlationData.cells) {
+          corrMap.set(`${c.rowField}\u0000${c.colField}`, c);
+        }
+
+        return (
+          <div className="flex h-full flex-col">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-3 py-1.5 text-[11px] dark:border-slate-800">
+              <div className="min-w-0 truncate text-slate-600 dark:text-slate-300" aria-live="polite">
+                {hoveredCorrelationCell ? (
+                  <span>
+                    <span className="font-medium text-slate-900 dark:text-slate-100">
+                      {hoveredCorrelationCell.rowField} × {hoveredCorrelationCell.colField}
+                    </span>
+                    {': '}
+                    <span className="font-mono font-semibold text-slate-900 tabular-nums dark:text-white">
+                      r = {hoveredCorrelationCell.r !== null ? hoveredCorrelationCell.r.toFixed(3) : 'N/A'}
+                    </span>
+                    <span className="ml-1.5 text-slate-400 tabular-nums">
+                      (n = {hoveredCorrelationCell.pairCount.toLocaleString()})
+                    </span>
+                  </span>
+                ) : (
+                  <span>
+                    Pearson correlation ({correlationData.fields.length}×
+                    {correlationData.fields.length} numeric metrics)
+                  </span>
+                )}
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5 text-[10px] text-slate-500 dark:text-slate-400">
+                <span className="font-mono">-1.0</span>
+                <span
+                  className="h-2.5 w-20 rounded-sm border border-slate-200/70 dark:border-slate-700/70"
+                  style={{
+                    backgroundImage:
+                      'linear-gradient(90deg, rgba(244,63,94,0.88) 0%, rgba(148,163,184,0.2) 50%, rgba(16,185,129,0.88) 100%)',
+                  }}
+                  aria-hidden="true"
+                />
+                <span className="font-mono">+1.0</span>
+              </div>
+            </div>
+
+            <div className="scrollbar-thin flex-1 overflow-auto px-2.5 py-2">
+              <table
+                className="w-full border-separate border-spacing-1 text-[11px]"
+                role="grid"
+                aria-label={`${visual.title} correlation matrix`}
+              >
+                <thead>
+                  <tr>
+                    <th className="sticky top-0 left-0 z-20 min-w-[90px] rounded bg-white/95 px-2 py-1 text-left font-medium text-slate-500 dark:bg-slate-900/95 dark:text-slate-400">
+                      Metric
+                    </th>
+                    {correlationData.fields.map((f) => (
+                      <th
+                        key={f}
+                        title={f}
+                        className="sticky top-0 z-10 min-w-[56px] max-w-[96px] rounded bg-white/95 px-1.5 py-1 text-center font-medium text-slate-600 dark:bg-slate-900/95 dark:text-slate-300"
+                      >
+                        <span className="block truncate">{f}</span>
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {correlationData.fields.map((rowF) => (
+                    <tr key={rowF}>
+                      <th
+                        scope="row"
+                        title={rowF}
+                        className="sticky left-0 z-10 max-w-[120px] truncate rounded bg-white/95 px-2 py-1.5 text-left font-medium text-slate-700 dark:bg-slate-900/95 dark:text-slate-200"
+                      >
+                        {rowF}
+                      </th>
+                      {correlationData.fields.map((colF) => {
+                        const cell = corrMap.get(`${rowF}\u0000${colF}`) ?? {
+                          rowField: rowF,
+                          colField: colF,
+                          r: null,
+                          pairCount: 0,
+                        };
+                        const app = getCorrelationAppearance(cell.r, isDark);
+                        return (
+                          <td key={`${rowF}__${colF}`} className="p-0">
+                            <div
+                              onMouseEnter={() => setHoveredCorrelationCell(cell)}
+                              onMouseLeave={() => setHoveredCorrelationCell(null)}
+                              style={{
+                                backgroundColor: app.backgroundColor,
+                                color: app.textColor,
+                              }}
+                              title={`${rowF} × ${colF}: r = ${cell.r !== null ? cell.r.toFixed(3) : 'N/A'} (n=${cell.pairCount})`}
+                              className="flex h-8 min-w-[56px] items-center justify-center rounded px-1.5 font-mono text-[11px] font-medium tabular-nums"
+                            >
+                              {cell.r !== null ? cell.r.toFixed(2) : '—'}
+                            </div>
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        );
+      }
+
+      if (!heatmapData || heatmapData.rowItems.length === 0 || heatmapData.colItems.length === 0) {
+        return (
+          <div className="flex h-full items-center justify-center px-4 text-center text-xs text-slate-500 dark:text-slate-400">
+            Select two categorical fields and a value field in settings to render the heatmap.
+          </div>
+        );
+      }
+
+      const cellLookup = new Map<string, HeatmapCellDatum>();
+      for (let i = 0; i < heatmapData.cells.length; i++) {
+        const cell = heatmapData.cells[i];
+        cellLookup.set(`${cell.rowKey}\u0000${cell.colKey}`, cell);
+      }
+
+      const primaryRgb = hexToRgb(palette.primary);
+      const legendGradient = `linear-gradient(90deg, rgba(${primaryRgb.r}, ${primaryRgb.g}, ${primaryRgb.b}, 0.10) 0%, rgba(${primaryRgb.r}, ${primaryRgb.g}, ${primaryRgb.b}, 0.92) 100%)`;
+
+      return (
+        <div className="flex h-full flex-col">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-3 py-1.5 text-[11px] dark:border-slate-800">
+            <div className="min-w-0 truncate text-slate-600 dark:text-slate-300" aria-live="polite">
+              {hoveredHeatmapCell ? (
+                <span>
+                  <span className="font-medium text-slate-900 dark:text-slate-100">
+                    {hoveredHeatmapCell.rowLabel} × {hoveredHeatmapCell.colLabel}
+                  </span>
+                  {': '}
+                  <span className="font-mono font-semibold text-slate-900 tabular-nums dark:text-white">
+                    {formatMetricValue(
+                      hoveredHeatmapCell.cell.value,
+                      visual.aggregation,
+                      false,
+                      activeColumnFormat
+                    )}
+                  </span>
+                  <span className="ml-1.5 text-slate-500 tabular-nums dark:text-slate-400">
+                    ({hoveredHeatmapCell.cell.count.toLocaleString()}{' '}
+                    {hoveredHeatmapCell.cell.count === 1 ? 'row' : 'rows'})
+                  </span>
+                </span>
+              ) : (
+                <span>
+                  {heatmapData.rowField} × {heatmapData.colField}
+                  <span className="ml-1.5 text-slate-400 tabular-nums dark:text-slate-500">
+                    ({heatmapData.rowItems.length}×{heatmapData.colItems.length})
+                  </span>
+                </span>
+              )}
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5 text-[10px] text-slate-500 dark:text-slate-400">
+              <span className="font-mono tabular-nums">
+                {formatMetricValue(
+                  heatmapData.minValue,
+                  visual.aggregation,
+                  true,
+                  activeColumnFormat
+                )}
+              </span>
+              <span
+                className="h-2.5 w-20 rounded-sm border border-slate-200/70 dark:border-slate-700/70"
+                style={{ backgroundImage: legendGradient }}
+                aria-hidden="true"
+              />
+              <span className="font-mono tabular-nums">
+                {formatMetricValue(
+                  heatmapData.maxValue,
+                  visual.aggregation,
+                  true,
+                  activeColumnFormat
+                )}
+              </span>
+            </div>
+          </div>
+
+          <div className="scrollbar-thin flex-1 overflow-auto px-2.5 py-2">
+            <table
+              className="w-full border-separate border-spacing-1 text-[11px]"
+              role="grid"
+              aria-label={`${visual.title} heatmap matrix`}
+            >
+              <thead>
+                <tr>
+                  <th
+                    scope="col"
+                    className="sticky top-0 left-0 z-20 min-w-[96px] max-w-[140px] rounded bg-white/95 px-2 py-1 text-left font-medium text-slate-500 backdrop-blur-xs dark:bg-slate-900/95 dark:text-slate-400"
+                    title={`${heatmapData.rowField} × ${heatmapData.colField}`}
+                  >
+                    <span className="block truncate">
+                      {heatmapData.rowField} \ {heatmapData.colField}
+                    </span>
+                  </th>
+                  {heatmapData.colItems.map((colItem) => (
+                    <th
+                      key={colItem.key}
+                      scope="col"
+                      title={colItem.label}
+                      className="sticky top-0 z-10 min-w-[64px] max-w-[110px] rounded bg-white/95 px-1.5 py-1 text-center font-medium text-slate-600 backdrop-blur-xs dark:bg-slate-900/95 dark:text-slate-300"
+                    >
+                      <span className="block truncate">{colItem.label}</span>
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {heatmapData.rowItems.map((rowItem) => {
+                  const isRowSelected = selectedKeys.has(rowItem.key);
+                  return (
+                    <tr key={rowItem.key}>
+                      <th
+                        scope="row"
+                        className="sticky left-0 z-10 max-w-[140px] bg-white/95 p-0 text-left font-normal backdrop-blur-xs dark:bg-slate-900/95"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => handleItemClick(rowItem.key)}
+                          aria-pressed={isRowSelected}
+                          title={`Filter by ${rowItem.label}`}
+                          className={`w-full truncate rounded px-2 py-1.5 text-left font-medium transition-colors motion-reduce:transition-none ${
+                            isRowSelected
+                              ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-200'
+                              : 'text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          {rowItem.label}
+                        </button>
+                      </th>
+                      {heatmapData.colItems.map((colItem) => {
+                        const cell = cellLookup.get(`${rowItem.key}\u0000${colItem.key}`);
+                        if (!cell || !cell.hasData) {
+                          return (
+                            <td key={`${rowItem.key}__${colItem.key}`} className="p-0">
+                              <div
+                                className="flex h-8 min-w-[64px] items-center justify-center rounded bg-slate-50/80 font-mono text-[10px] text-slate-300 dark:bg-slate-800/40 dark:text-slate-600"
+                                aria-label={`${rowItem.label}, ${colItem.label}: No data`}
+                              >
+                                —
+                              </div>
+                            </td>
+                          );
+                        }
+
+                        const appearance = getHeatmapCellAppearance(
+                          cell.value,
+                          heatmapData.minValue,
+                          heatmapData.maxValue,
+                          palette.primary,
+                          isDark
+                        );
+                        const isDimmed =
+                          (hasCrossHighlight && !cell.isHighlighted) ||
+                          (hasOwnSelection && !isRowSelected);
+                        const compactVal = formatMetricValue(
+                          cell.value,
+                          visual.aggregation,
+                          true,
+                          activeColumnFormat
+                        );
+                        const fullVal = formatMetricValue(
+                          cell.value,
+                          visual.aggregation,
+                          false,
+                          activeColumnFormat
+                        );
+
+                        return (
+                          <td key={`${rowItem.key}__${colItem.key}`} className="p-0">
+                            <button
+                              type="button"
+                              onClick={() => handleItemClick(cell.rowKey)}
+                              onMouseEnter={() =>
+                                setHoveredHeatmapCell({
+                                  rowLabel: rowItem.label,
+                                  colLabel: colItem.label,
+                                  cell,
+                                })
+                              }
+                              onMouseLeave={() => setHoveredHeatmapCell(null)}
+                              onFocus={() =>
+                                setHoveredHeatmapCell({
+                                  rowLabel: rowItem.label,
+                                  colLabel: colItem.label,
+                                  cell,
+                                })
+                              }
+                              onBlur={() => setHoveredHeatmapCell(null)}
+                              aria-pressed={isRowSelected}
+                              aria-label={`${rowItem.label}, ${colItem.label}: ${fullVal} (${cell.count} rows)`}
+                              title={`${rowItem.label} × ${colItem.label}: ${fullVal} (${cell.count} rows)`}
+                              style={{
+                                backgroundColor: appearance.backgroundColor,
+                                color: appearance.textColor,
+                              }}
+                              className={`flex h-8 w-full min-w-[64px] items-center justify-center rounded px-1.5 font-mono text-[11px] font-medium tabular-nums transition-opacity motion-reduce:transition-none focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+                                isRowSelected ? 'ring-1 ring-slate-900/70 dark:ring-white/80' : ''
+                              } ${isDimmed ? 'opacity-30' : 'opacity-100 hover:brightness-95 dark:hover:brightness-110'}`}
+                            >
+                              {compactVal}
+                            </button>
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      );
+    }
+
+    if (visual.type === 'stacked_column') {
+      if (stackedData.length === 0 || stackedSeriesKeys.length === 0) {
+        return (
+          <div className="flex h-full items-center justify-center px-4 text-center text-xs text-slate-500 dark:text-slate-400">
+            Select category and stack series fields in settings to display stacked columns.
+          </div>
+        );
+      }
+
+      const flattenedData = stackedData.map((row) => {
+        const rec: Record<string, string | number | boolean> = {
+          key: row.key,
+          label: row.label,
+          total: row.total,
+          count: row.count,
+          isHighlighted: row.isHighlighted,
+        };
+        stackedSeriesKeys.forEach((sk, idx) => {
+          rec[`s_${idx}`] = row.values[sk] ?? 0;
+        });
+        return rec;
+      });
+
+      return (
+        <ResponsiveContainer width="100%" height="100%">
+          <BarChart data={flattenedData} margin={{ top: 10, right: 12, left: 4, bottom: 20 }}>
+            <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={gridStroke} />
+            <XAxis
+              dataKey="label"
+              tick={{ fill: axisTickColor, fontSize: 11 }}
+              tickLine={false}
+              axisLine={{ stroke: gridStroke }}
+              interval={flattenedData.length > 12 ? 'preserveStartEnd' : 0}
+              angle={flattenedData.length > 7 ? -25 : 0}
+              textAnchor={flattenedData.length > 7 ? 'end' : 'middle'}
+              height={flattenedData.length > 7 ? 46 : 26}
+            />
+            <YAxis
+              tick={{ fill: axisTickColor, fontSize: 11 }}
+              tickLine={false}
+              axisLine={false}
+              width={56}
+              tickFormatter={(v: number) =>
+                formatMetricValue(v, visual.aggregation, true, activeColumnFormat)
+              }
+            />
+            <Tooltip
+              cursor={{ fill: isDark ? 'rgba(148,163,184,0.08)' : 'rgba(15,23,42,0.04)' }}
+              formatter={(value: unknown, name: unknown) => [
+                formatMetricValue(Number(value ?? 0), visual.aggregation, false, activeColumnFormat),
+                String(name ?? ''),
+              ]}
+            />
+            <Legend wrapperStyle={{ fontSize: '11px', color: axisTickColor }} />
+            {stackedSeriesKeys.map((seriesName, idx) => (
+              <Bar
+                key={seriesName}
+                name={seriesName}
+                dataKey={`s_${idx}`}
+                stackId="stacked"
+                fill={palette.colors[idx % palette.colors.length]}
+                radius={idx === stackedSeriesKeys.length - 1 ? [4, 4, 0, 0] : [0, 0, 0, 0]}
+                maxBarSize={48}
+                className="cursor-pointer"
+                onClick={(_entry, index) => {
+                  const row = stackedData[index];
+                  if (row?.key) handleItemClick(row.key);
+                }}
+              />
+            ))}
+          </BarChart>
+        </ResponsiveContainer>
+      );
+    }
+
+    if (visual.type === 'combo') {
+      if (comboData.length === 0) {
+        return (
+          <div className="flex h-full items-center justify-center px-4 text-center text-xs text-slate-500 dark:text-slate-400">
+            No data available for combo chart.
+          </div>
+        );
+      }
+
+      const lineColor =
+        palette.colors.find((c) => c !== palette.primary) ?? rechartsTheme.trendStroke;
+
+      return (
+        <ResponsiveContainer width="100%" height="100%">
+          <ComposedChart data={comboData} margin={{ top: 10, right: 16, left: 4, bottom: 20 }}>
+            <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={gridStroke} />
+            <XAxis
+              dataKey="label"
+              tick={{ fill: axisTickColor, fontSize: 11 }}
+              tickLine={false}
+              axisLine={{ stroke: gridStroke }}
+              interval={comboData.length > 12 ? 'preserveStartEnd' : 0}
+              angle={comboData.length > 7 ? -25 : 0}
+              textAnchor={comboData.length > 7 ? 'end' : 'middle'}
+              height={comboData.length > 7 ? 46 : 26}
+            />
+            <YAxis
+              yAxisId="left"
+              tick={{ fill: axisTickColor, fontSize: 11 }}
+              tickLine={false}
+              axisLine={false}
+              width={54}
+              tickFormatter={(v: number) =>
+                formatMetricValue(v, visual.aggregation, true, activeColumnFormat)
+              }
+            />
+            <YAxis
+              yAxisId="right"
+              orientation="right"
+              tick={{ fill: axisTickColor, fontSize: 11 }}
+              tickLine={false}
+              axisLine={false}
+              width={54}
+              tickFormatter={(v: number) =>
+                formatMetricValue(
+                  v,
+                  visual.secondaryAggregation ?? visual.aggregation,
+                  true,
+                  columnFormats[resolvedSecondaryValueField]
+                )
+              }
+            />
+            <Tooltip
+              content={({ active, payload }) => {
+                if (!active || !payload || payload.length === 0) return null;
+                const d = payload[0].payload as ComboDatum;
+                return (
+                  <div className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs shadow-sm dark:border-slate-700 dark:bg-slate-900">
+                    <p className="font-medium text-slate-900 dark:text-slate-100">{d.label}</p>
+                    <p className="mt-1 font-mono text-slate-700 tabular-nums dark:text-slate-300">
+                      {effectiveValueField}:{' '}
+                      <span className="font-semibold text-slate-900 dark:text-white">
+                        {formatMetricValue(d.barValue, visual.aggregation, false, activeColumnFormat)}
+                      </span>
+                    </p>
+                    <p className="mt-0.5 font-mono text-slate-700 tabular-nums dark:text-slate-300">
+                      {resolvedSecondaryValueField}:{' '}
+                      <span className="font-semibold text-slate-900 dark:text-white">
+                        {formatMetricValue(
+                          d.lineValue,
+                          visual.secondaryAggregation ?? visual.aggregation,
+                          false,
+                          columnFormats[resolvedSecondaryValueField]
+                        )}
+                      </span>
+                    </p>
+                  </div>
+                );
+              }}
+            />
+            <Legend wrapperStyle={{ fontSize: '11px', color: axisTickColor }} />
+            <Bar
+              yAxisId="left"
+              name={effectiveValueField}
+              dataKey="barValue"
+              radius={[4, 4, 0, 0]}
+              maxBarSize={44}
+              className="cursor-pointer"
+              onClick={(_entry, index) => {
+                const item = comboData[index];
+                if (item?.key) handleItemClick(item.key);
+              }}
+            >
+              {comboData.map((entry) => (
+                <Cell
+                  key={entry.key}
+                  fill={palette.primary}
+                  fillOpacity={entry.isHighlighted ? 0.9 : 0.22}
+                />
+              ))}
+            </Bar>
+            <Line
+              yAxisId="right"
+              type="monotone"
+              name={resolvedSecondaryValueField}
+              dataKey="lineValue"
+              stroke={lineColor}
+              strokeWidth={2.25}
+              dot={{ r: 3.5, fill: lineColor }}
+            />
+          </ComposedChart>
+        </ResponsiveContainer>
+      );
+    }
+
+    if (visual.type === 'scatter') {
+      if (scatterData.length === 0) {
+        return (
+          <div className="flex h-full items-center justify-center px-4 text-center text-xs text-slate-500 dark:text-slate-400">
+            Select two numeric metrics to render the scatter plot.
+          </div>
+        );
+      }
+
+      return (
+        <ResponsiveContainer width="100%" height="100%">
+          <ScatterChart margin={{ top: 12, right: 16, left: 8, bottom: 16 }}>
+            <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} />
+            <XAxis
+              type="number"
+              dataKey="x"
+              name={effectiveValueField}
+              tick={{ fill: axisTickColor, fontSize: 11 }}
+              tickLine={false}
+              axisLine={{ stroke: gridStroke }}
+              tickFormatter={(v: number) =>
+                formatMetricValue(v, visual.aggregation, true, activeColumnFormat)
+              }
+            />
+            <YAxis
+              type="number"
+              dataKey="y"
+              name={resolvedSecondaryValueField}
+              tick={{ fill: axisTickColor, fontSize: 11 }}
+              tickLine={false}
+              axisLine={false}
+              width={60}
+              tickFormatter={(v: number) =>
+                formatMetricValue(
+                  v,
+                  visual.secondaryAggregation ?? visual.aggregation,
+                  true,
+                  columnFormats[resolvedSecondaryValueField]
+                )
+              }
+            />
+            <Tooltip
+              cursor={{ strokeDasharray: '3 3' }}
+              content={({ active, payload }) => {
+                if (!active || !payload || payload.length === 0) return null;
+                const pt = payload[0].payload as ScatterPointDatum;
+                return (
+                  <div className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs shadow-sm dark:border-slate-700 dark:bg-slate-900">
+                    <p className="font-medium text-slate-900 dark:text-slate-100">{pt.label}</p>
+                    <p className="mt-1 font-mono text-slate-700 tabular-nums dark:text-slate-300">
+                      {effectiveValueField}:{' '}
+                      <span className="font-semibold text-slate-900 dark:text-white">
+                        {formatMetricValue(pt.x, visual.aggregation, false, activeColumnFormat)}
+                      </span>
+                    </p>
+                    <p className="mt-0.5 font-mono text-slate-700 tabular-nums dark:text-slate-300">
+                      {resolvedSecondaryValueField}:{' '}
+                      <span className="font-semibold text-slate-900 dark:text-white">
+                        {formatMetricValue(
+                          pt.y,
+                          visual.secondaryAggregation ?? visual.aggregation,
+                          false,
+                          columnFormats[resolvedSecondaryValueField]
+                        )}
+                      </span>
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
+                      {pt.count.toLocaleString()} {pt.count === 1 ? 'row' : 'rows'}
+                    </p>
+                  </div>
+                );
+              }}
+            />
+            <Scatter
+              name={`${effectiveValueField} vs ${resolvedSecondaryValueField}`}
+              data={scatterData}
+              className="cursor-pointer"
+              onClick={(node) => {
+                const pt = (node as unknown as { payload?: ScatterPointDatum })?.payload ??
+                  (node as unknown as ScatterPointDatum);
+                if (pt?.key) handleItemClick(pt.key);
+              }}
+            >
+              {scatterData.map((pt, idx) => (
+                <Cell
+                  key={pt.id}
+                  fill={palette.colors[idx % palette.colors.length]}
+                  fillOpacity={pt.isHighlighted ? 0.85 : 0.2}
+                />
+              ))}
+            </Scatter>
+          </ScatterChart>
+        </ResponsiveContainer>
+      );
+    }
+
+    if (visual.type === 'waterfall') {
+      if (waterfallData.length === 0) {
+        return (
+          <div className="flex h-full items-center justify-center px-4 text-center text-xs text-slate-500 dark:text-slate-400">
+            Pick a category field to display the waterfall bridge.
+          </div>
+        );
+      }
+
+      return (
+        <ResponsiveContainer width="100%" height="100%">
+          <BarChart data={waterfallData} margin={{ top: 10, right: 12, left: 4, bottom: 20 }}>
+            <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={gridStroke} />
+            <XAxis
+              dataKey="label"
+              tick={{ fill: axisTickColor, fontSize: 11 }}
+              tickLine={false}
+              axisLine={{ stroke: gridStroke }}
+              interval={waterfallData.length > 10 ? 'preserveStartEnd' : 0}
+              angle={waterfallData.length > 7 ? -25 : 0}
+              textAnchor={waterfallData.length > 7 ? 'end' : 'middle'}
+              height={waterfallData.length > 7 ? 46 : 26}
+            />
+            <YAxis
+              tick={{ fill: axisTickColor, fontSize: 11 }}
+              tickLine={false}
+              axisLine={false}
+              width={56}
+              tickFormatter={(v: number) =>
+                formatMetricValue(v, visual.aggregation, true, activeColumnFormat)
+              }
+            />
+            <ReferenceLine y={0} stroke={gridStroke} />
+            <Tooltip
+              cursor={{ fill: isDark ? 'rgba(148,163,184,0.08)' : 'rgba(15,23,42,0.04)' }}
+              content={({ active, payload }) => {
+                if (!active || !payload || payload.length === 0) return null;
+                const d = payload[0].payload as WaterfallDatum;
+                return (
+                  <div className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs shadow-sm dark:border-slate-700 dark:bg-slate-900">
+                    <p className="font-medium text-slate-900 dark:text-slate-100">{d.label}</p>
+                    <p className="mt-1 font-mono text-slate-700 tabular-nums dark:text-slate-300">
+                      {d.isTotal ? 'Cumulative Total' : 'Step Change'}:{' '}
+                      <span className="font-semibold text-slate-900 dark:text-white">
+                        {formatMetricValue(d.delta, visual.aggregation, false, activeColumnFormat)}
+                      </span>
+                    </p>
+                    {!d.isTotal && (
+                      <p className="mt-0.5 font-mono text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
+                        Running total:{' '}
+                        {formatMetricValue(d.runningTotal, visual.aggregation, false, activeColumnFormat)}
+                      </p>
+                    )}
+                  </div>
+                );
+              }}
+            />
+            <Bar
+              dataKey="range"
+              maxBarSize={46}
+              radius={[4, 4, 4, 4]}
+              className="cursor-pointer"
+              onClick={(_entry, index) => {
+                const item = waterfallData[index];
+                if (item && !item.isTotal) handleItemClick(item.key);
+              }}
+            >
+              {waterfallData.map((entry) => {
+                const fill = entry.isTotal
+                  ? palette.colors[1] ?? '#475569'
+                  : entry.delta >= 0
+                    ? '#10b981'
+                    : '#f43f5e';
+                return (
+                  <Cell
+                    key={entry.key}
+                    fill={fill}
+                    fillOpacity={entry.isHighlighted ? 0.92 : 0.25}
+                  />
+                );
+              })}
+            </Bar>
+          </BarChart>
+        </ResponsiveContainer>
       );
     }
 
@@ -623,6 +1659,108 @@ export function VisualCard({
         <div className="flex h-full items-center justify-center px-4 text-center text-xs text-slate-500 dark:text-slate-400">
           Pick a category field in visual settings to display data.
         </div>
+      );
+    }
+
+    if (visual.type === 'treemap') {
+      const treemapNodes = chartData
+        .filter((d) => d.value > 0)
+        .slice(0, 24)
+        .map((d) => ({
+          name: d.label,
+          key: d.key,
+          value: d.value,
+          formattedValue: formatMetricValue(d.value, visual.aggregation, true, activeColumnFormat),
+          isHighlighted: d.isHighlighted,
+        }));
+
+      if (treemapNodes.length === 0) {
+        return (
+          <div className="flex h-full items-center justify-center px-4 text-center text-xs text-slate-500 dark:text-slate-400">
+            No positive values to display in treemap.
+          </div>
+        );
+      }
+
+      return (
+        <ResponsiveContainer width="100%" height="100%">
+          <Treemap
+            data={treemapNodes}
+            dataKey="value"
+            nameKey="name"
+            isAnimationActive={false}
+            content={
+              <CustomTreemapTile colors={palette.colors} onSelectKey={handleItemClick} />
+            }
+          >
+            <Tooltip
+              formatter={(value: unknown, name: unknown) => [
+                formatMetricValue(Number(value ?? 0), visual.aggregation, false, activeColumnFormat),
+                String(name ?? ''),
+              ]}
+            />
+          </Treemap>
+        </ResponsiveContainer>
+      );
+    }
+
+    if (visual.type === 'funnel') {
+      const funnelNodes = chartData
+        .filter((d) => d.value > 0)
+        .slice(0, 10)
+        .map((d, idx) => ({
+          ...d,
+          name: d.label,
+          fill: palette.colors[idx % palette.colors.length],
+        }));
+
+      if (funnelNodes.length === 0) {
+        return (
+          <div className="flex h-full items-center justify-center px-4 text-center text-xs text-slate-500 dark:text-slate-400">
+            No positive values to display in funnel.
+          </div>
+        );
+      }
+
+      return (
+        <ResponsiveContainer width="100%" height="100%">
+          <FunnelChart margin={{ top: 8, right: 80, left: 8, bottom: 8 }}>
+            <Tooltip
+              content={
+                <ChartTooltip
+                  aggregation={visual.aggregation}
+                  valueLabel={valueLabel}
+                  columnFormat={activeColumnFormat}
+                />
+              }
+            />
+            <Funnel
+              dataKey="value"
+              data={funnelNodes}
+              isAnimationActive={false}
+              className="cursor-pointer"
+              onClick={(entry) => {
+                const key = (entry as unknown as { key?: string })?.key;
+                if (key) handleItemClick(key);
+              }}
+            >
+              <LabelList
+                position="right"
+                fill={axisTickColor}
+                stroke="none"
+                dataKey="label"
+                fontSize={11}
+              />
+              {funnelNodes.map((entry) => (
+                <Cell
+                  key={entry.key}
+                  fill={entry.fill}
+                  fillOpacity={entry.isHighlighted ? 0.92 : 0.25}
+                />
+              ))}
+            </Funnel>
+          </FunnelChart>
+        </ResponsiveContainer>
       );
     }
 
@@ -648,11 +1786,19 @@ export function VisualCard({
               tickLine={false}
               axisLine={false}
               width={56}
-              tickFormatter={(v: number) => formatMetricValue(v, visual.aggregation, true)}
+              tickFormatter={(v: number) =>
+                formatMetricValue(v, visual.aggregation, true, activeColumnFormat)
+              }
             />
             <Tooltip
               cursor={{ fill: isDark ? 'rgba(148,163,184,0.08)' : 'rgba(15,23,42,0.04)' }}
-              content={<ChartTooltip aggregation={visual.aggregation} valueLabel={valueLabel} />}
+              content={
+                <ChartTooltip
+                  aggregation={visual.aggregation}
+                  valueLabel={valueLabel}
+                  columnFormat={activeColumnFormat}
+                />
+              }
             />
             <Bar
               dataKey="value"
@@ -716,7 +1862,9 @@ export function VisualCard({
               tick={{ fill: axisTickColor, fontSize: 11 }}
               tickLine={false}
               axisLine={false}
-              tickFormatter={(v: number) => formatMetricValue(v, visual.aggregation, true)}
+              tickFormatter={(v: number) =>
+                formatMetricValue(v, visual.aggregation, true, activeColumnFormat)
+              }
             />
             <YAxis
               type="category"
@@ -729,7 +1877,13 @@ export function VisualCard({
             />
             <Tooltip
               cursor={{ fill: isDark ? 'rgba(148,163,184,0.08)' : 'rgba(15,23,42,0.04)' }}
-              content={<ChartTooltip aggregation={visual.aggregation} valueLabel={valueLabel} />}
+              content={
+                <ChartTooltip
+                  aggregation={visual.aggregation}
+                  valueLabel={valueLabel}
+                  columnFormat={activeColumnFormat}
+                />
+              }
             />
             <Bar
               dataKey="value"
@@ -780,6 +1934,12 @@ export function VisualCard({
       const showTrendLine = Boolean(visual.showTrendLine);
       const trendLineType: TrendLineType = visual.trendLineType ?? 'linear';
       const showTrendLineLabel = visual.showTrendLineLabel ?? true;
+      const showTrendLineSlopeInTooltip = Boolean(visual.showTrendLineSlopeInTooltip);
+      const showRegressionStats = visual.showRegressionStats ?? true;
+      const showForecast = Boolean(visual.showForecast);
+      const forecastSteps = showForecast ? Math.max(1, Math.min(12, visual.forecastSteps ?? 3)) : 0;
+      const showConfidenceBand = showForecast && (visual.showConfidenceBand ?? true);
+      const anomalyMethod: AnomalyMethod = visual.anomalyDetection ?? 'none';
       const showXAxis = visual.showXAxis ?? true;
       const showYAxis = visual.showYAxis ?? true;
       const yAxisFormat = visual.yAxisFormat ?? 'none';
@@ -787,185 +1947,369 @@ export function VisualCard({
       const showGridLines = visual.showGridLines ?? true;
       const showDots = visual.showDots ?? true;
       const showTooltip = visual.showTooltip ?? true;
+
+      const anomalies = detectLineAnomalies(
+        chartData.map((d) => d.value),
+        anomalyMethod,
+        visual.anomalyThreshold
+      );
+      const anomalyCount = anomalies.filter((a) => a.isAnomaly).length;
+
       let meanValue = 0;
       let autoFormulaLabel = '';
       let trendSeriesName = 'Linear trend';
-      let lineData: Array<
-        CrossHighlightedDatum & { highlightValue: number | null; trendValue?: number }
-      > = chartData.map((d) => ({
+      let trendRegressionSlope: number | null = null;
+      let trendRSquared = 0;
+      let trendEquation = '';
+
+      interface LinePointDatum extends TooltipPayloadDatum {
+        highlightValue: number | null;
+        confidenceBase?: number;
+        confidenceBandDelta?: number;
+      }
+
+      let lineData: LinePointDatum[] = chartData.map((d, idx) => ({
         ...d,
         highlightValue: !hasCrossHighlight || d.filteredCount > 0 ? d.value : null,
+        isAnomaly: anomalies[idx]?.isAnomaly ?? false,
+        anomalyMethod,
+        anomalyScore: anomalies[idx]?.score,
+        anomalyDirection: anomalies[idx]?.direction,
       }));
 
-      if (showTrendLine && chartData.length > 0) {
-        const regression = computeTrendRegression(chartData, trendLineType, visual.aggregation);
+      if ((showTrendLine || showForecast) && chartData.length > 0) {
+        const regression = computeTrendRegression(
+          chartData,
+          trendLineType,
+          visual.aggregation,
+          activeColumnFormat,
+          { forecastSteps }
+        );
         meanValue = regression.meanValue;
         autoFormulaLabel = regression.formulaLabel;
         trendSeriesName = regression.seriesName;
+        trendRegressionSlope = regression.slope;
+        trendRSquared = regression.rSquared;
+        trendEquation = regression.equation;
+        const resolvedTrendFormula = visual.trendLineLabel?.trim() || regression.formulaLabel;
         lineData = lineData.map((d, idx) => ({
           ...d,
           trendValue: regression.values[idx],
+          trendSlope: regression.slopes[idx],
+          trendLineType,
+          trendFormulaLabel: resolvedTrendFormula,
+          // Anchor forecast seamlessly to the last actual point
+          ...(showForecast && idx === lineData.length - 1
+            ? {
+                forecastValue: regression.values[idx],
+                confidenceBase: regression.values[idx],
+                confidenceBandDelta: 0,
+              }
+            : {}),
         }));
+
+        if (showForecast && regression.forecastPoints.length > 0) {
+          for (const fp of regression.forecastPoints) {
+            const lower = Math.min(fp.lower, fp.upper);
+            const upper = Math.max(fp.lower, fp.upper);
+            lineData.push({
+              key: `forecast_${fp.index}`,
+              label: fp.label,
+              sortOrder: `zzz_fc_${fp.index}`,
+              value: fp.predicted,
+              count: 0,
+              baselineValue: fp.predicted,
+              baselineCount: 0,
+              remainderValue: 0,
+              filteredCount: 0,
+              isHighlighted: true,
+              highlightValue: null,
+              isForecastPoint: true,
+              forecastValue: fp.predicted,
+              confidenceLower: lower,
+              confidenceUpper: upper,
+              confidenceBase: lower,
+              confidenceBandDelta: Math.max(0, upper - lower),
+            });
+          }
+        }
       }
 
       const resolvedTrendLabel = visual.trendLineLabel?.trim() || autoFormulaLabel;
+      const trendlineTooltipMetadata: TrendlineTooltipMetadata | undefined =
+        showTrendLine && chartData.length > 0
+          ? {
+              enabled: true,
+              showSlope: showTrendLineSlopeInTooltip,
+              trendType: trendLineType,
+              seriesName: trendSeriesName,
+              slope: trendRegressionSlope,
+              formulaLabel: resolvedTrendLabel,
+            }
+          : undefined;
+
+      const showTopMetaBar =
+        ((showTrendLine || showForecast) && showRegressionStats && chartData.length > 1) ||
+        anomalyMethod !== 'none';
 
       return (
-        <ResponsiveContainer width="100%" height="100%">
-          <LineChart data={lineData} margin={{ top: 10, right: 16, left: 4, bottom: 16 }}>
-            {showGridLines && (
-              <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={gridStroke} />
-            )}
-            <XAxis
-              hide={!showXAxis}
-              dataKey="label"
-              tick={{ fill: axisTickColor, fontSize: 11 }}
-              tickLine={false}
-              axisLine={{ stroke: gridStroke }}
-              interval={lineData.length > 10 ? 'preserveStartEnd' : 0}
-            />
-            <YAxis
-              hide={!showYAxis}
-              tick={{ fill: axisTickColor, fontSize: 11 }}
-              tickLine={false}
-              axisLine={false}
-              width={64}
-              tickFormatter={(v: number) =>
-                formatLineYAxisTick(v, yAxisFormat, visual.aggregation)
-              }
-            />
-            {showTooltip && (
-              <Tooltip
-                content={<ChartTooltip aggregation={visual.aggregation} valueLabel={valueLabel} />}
-              />
-            )}
-            {showLegend && (
-              <Legend
-                verticalAlign="bottom"
-                height={24}
-                wrapperStyle={{ fontSize: '11px', color: axisTickColor }}
-              />
-            )}
-            {showTrendLine && chartData.length > 0 && (
-              <ReferenceLine
-                y={meanValue}
-                stroke={axisTickColor}
-                strokeDasharray="3 3"
-                strokeOpacity={0.65}
-                label={
-                  showTrendLineLabel
-                    ? {
-                        value: resolvedTrendLabel,
-                        position: 'insideTopRight',
-                        fill: axisTickColor,
-                        fontSize: 10,
-                      }
-                    : undefined
-                }
-              />
-            )}
-            {hasCrossHighlight && (
-              <Line
-                type={showTrendLine ? 'monotone' : 'linear'}
-                dataKey="baselineValue"
-                stroke={palette.primary}
-                strokeOpacity={0.22}
-                strokeWidth={1.75}
-                dot={
-                  showDots
-                    ? {
-                        r: 3,
-                        fill: palette.primary,
-                        fillOpacity: 0.22,
-                        strokeWidth: 0,
-                      }
-                    : false
-                }
-                activeDot={false}
-                legendType="none"
-                isAnimationActive={false}
-              />
-            )}
-            <Line
-              type={showTrendLine ? 'monotone' : 'linear'}
-              name={valueLabel}
-              dataKey="highlightValue"
-              connectNulls={false}
-              stroke={palette.primary}
-              strokeWidth={2.25}
-              dot={
-                showDots
-                  ? (dotProps) => {
-                      const { cx, cy, payload } = dotProps as {
-                        cx?: number;
-                        cy?: number;
-                        payload?: CrossHighlightedDatum;
-                      };
-                      if (cx === undefined || cy === undefined || !payload) return <g key="empty" />;
-                      const isItemSelected = selectedKeys.has(payload.key);
-                      const highlighted = payload.isHighlighted;
-                      if (hasCrossHighlight && !highlighted) {
-                        return <g key={`dim_${payload.key}`} />;
-                      }
+        <div className="flex h-full flex-col">
+          {showTopMetaBar && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-3 py-1 text-[11px] dark:border-slate-800">
+              {(showTrendLine || showForecast) && showRegressionStats && chartData.length > 1 ? (
+                <div className="flex min-w-0 items-center gap-2 text-slate-600 dark:text-slate-300">
+                  <span className="font-mono font-semibold text-slate-800 tabular-nums dark:text-slate-100">
+                    R² = {trendRSquared.toFixed(3)}
+                  </span>
+                  <span className="truncate font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                    {trendEquation}
+                  </span>
+                </div>
+              ) : (
+                <span />
+              )}
+              {anomalyMethod !== 'none' && (
+                <span
+                  className={`shrink-0 font-medium tabular-nums ${
+                    anomalyCount > 0
+                      ? 'text-rose-600 dark:text-rose-400'
+                      : 'text-emerald-600 dark:text-emerald-400'
+                  }`}
+                >
+                  {anomalyCount === 0
+                    ? `0 anomalies (${anomalyMethod === 'zscore' ? 'Z' : 'IQR'})`
+                    : `${anomalyCount} ${anomalyCount === 1 ? 'anomaly' : 'anomalies'} (${anomalyMethod === 'zscore' ? 'Z' : 'IQR'})`}
+                </span>
+              )}
+            </div>
+          )}
+          <div className="min-h-0 flex-1">
+            <ResponsiveContainer width="100%" height="100%">
+              <ComposedChart data={lineData} margin={{ top: 10, right: 16, left: 4, bottom: 16 }}>
+                {showGridLines && (
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={gridStroke} />
+                )}
+                <XAxis
+                  hide={!showXAxis}
+                  dataKey="label"
+                  tick={{ fill: axisTickColor, fontSize: 11 }}
+                  tickLine={false}
+                  axisLine={{ stroke: gridStroke }}
+                  interval={lineData.length > 10 ? 'preserveStartEnd' : 0}
+                />
+                <YAxis
+                  hide={!showYAxis}
+                  tick={{ fill: axisTickColor, fontSize: 11 }}
+                  tickLine={false}
+                  axisLine={false}
+                  width={64}
+                  tickFormatter={(v: number) =>
+                    formatLineYAxisTick(v, yAxisFormat, visual.aggregation, activeColumnFormat)
+                  }
+                />
+                {showTooltip && (
+                  <Tooltip
+                    content={
+                      <ChartTooltip
+                        aggregation={visual.aggregation}
+                        valueLabel={valueLabel}
+                        columnFormat={activeColumnFormat}
+                        trendlineMetadata={trendlineTooltipMetadata}
+                      />
+                    }
+                  />
+                )}
+                {showLegend && (
+                  <Legend
+                    verticalAlign="bottom"
+                    height={24}
+                    wrapperStyle={{ fontSize: '11px', color: axisTickColor }}
+                  />
+                )}
+                {showConfidenceBand && (
+                  <>
+                    <Area
+                      type="monotone"
+                      dataKey="confidenceBase"
+                      stackId="confBand"
+                      stroke="none"
+                      fill="transparent"
+                      legendType="none"
+                      isAnimationActive={false}
+                      activeDot={false}
+                    />
+                    <Area
+                      type="monotone"
+                      name="95% CI"
+                      dataKey="confidenceBandDelta"
+                      stackId="confBand"
+                      stroke="none"
+                      fill={rechartsTheme.trendStroke}
+                      fillOpacity={0.18}
+                      isAnimationActive={false}
+                      activeDot={false}
+                    />
+                  </>
+                )}
+                {showTrendLine && chartData.length > 0 && (
+                  <ReferenceLine
+                    y={meanValue}
+                    stroke={axisTickColor}
+                    strokeDasharray="3 3"
+                    strokeOpacity={0.65}
+                    label={
+                      showTrendLineLabel
+                        ? {
+                            value: resolvedTrendLabel,
+                            position: 'insideTopRight',
+                            fill: axisTickColor,
+                            fontSize: 10,
+                          }
+                        : undefined
+                    }
+                  />
+                )}
+                {hasCrossHighlight && (
+                  <Line
+                    type={showTrendLine ? 'monotone' : 'linear'}
+                    dataKey="baselineValue"
+                    stroke={palette.primary}
+                    strokeOpacity={0.22}
+                    strokeWidth={1.75}
+                    dot={false}
+                    activeDot={false}
+                    legendType="none"
+                    isAnimationActive={false}
+                  />
+                )}
+                <Line
+                  type={showTrendLine ? 'monotone' : 'linear'}
+                  name={valueLabel}
+                  dataKey="highlightValue"
+                  connectNulls={false}
+                  stroke={palette.primary}
+                  strokeWidth={2.25}
+                  dot={(dotProps) => {
+                    const { cx, cy, payload } = dotProps as {
+                      cx?: number;
+                      cy?: number;
+                      payload?: LinePointDatum;
+                    };
+                    if (
+                      cx === undefined ||
+                      cy === undefined ||
+                      !payload ||
+                      payload.isForecastPoint
+                    ) {
+                      return <g key={`empty_${payload?.key ?? Math.random()}`} />;
+                    }
+                    const isAnomaly = Boolean(payload.isAnomaly);
+                    if (!showDots && !isAnomaly) {
+                      return <g key={`nodot_${payload.key}`} />;
+                    }
+                    const isItemSelected = selectedKeys.has(payload.key);
+                    const highlighted = payload.isHighlighted;
+                    if (hasCrossHighlight && !highlighted) {
+                      return <g key={`dim_${payload.key}`} />;
+                    }
+                    if (isAnomaly) {
                       return (
-                        <circle
-                          key={payload.key}
-                          cx={cx}
-                          cy={cy}
-                          r={isItemSelected || hasCrossHighlight ? 5.5 : 4}
-                          fill={palette.primary}
-                          fillOpacity={highlighted ? 1 : 0.28}
-                          stroke={isDark ? '#0f172a' : '#ffffff'}
-                          strokeWidth={isItemSelected || hasCrossHighlight ? 2 : 1.5}
-                          className="cursor-pointer"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleItemClick(payload.key);
-                          }}
-                        />
+                        <g key={`anom_${payload.key}`}>
+                          <circle
+                            cx={cx}
+                            cy={cy}
+                            r={8}
+                            fill="rgba(244, 63, 94, 0.2)"
+                            stroke="#e11d48"
+                            strokeWidth={1.5}
+                          />
+                          <circle
+                            cx={cx}
+                            cy={cy}
+                            r={4.5}
+                            fill="#e11d48"
+                            stroke={isDark ? '#0f172a' : '#ffffff'}
+                            strokeWidth={1.5}
+                            className="cursor-pointer"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleItemClick(payload.key);
+                            }}
+                          />
+                        </g>
                       );
                     }
-                  : false
-              }
-              activeDot={{
-                r: 6,
-                fill: palette.primary,
-                stroke: isDark ? '#0f172a' : '#ffffff',
-                strokeWidth: 2,
-                className: 'cursor-pointer',
-                onClick: (_e, dotPayload) => {
-                  const wrapped = dotPayload as unknown as {
-                    payload?: CrossHighlightedDatum;
-                    index?: number;
-                  };
-                  const item =
-                    wrapped?.payload ??
-                    (typeof wrapped?.index === 'number' ? chartData[wrapped.index] : undefined);
-                  if (item?.key) handleItemClick(item.key);
-                },
-              }}
-            />
-            {showTrendLine && chartData.length > 1 && (
-              <Line
-                type={trendLineType === 'linear' ? 'linear' : 'monotone'}
-                name={trendSeriesName}
-                dataKey="trendValue"
-                stroke={
-                  palette.id === 'orange' || palette.id === 'amber'
-                    ? palette.colors[3] ?? '#2563eb'
-                    : isDark
-                      ? '#f59e0b'
-                      : '#d97706'
-                }
-                strokeWidth={2}
-                strokeDasharray="5 4"
-                dot={false}
-                activeDot={false}
-                legendType={showLegend ? 'plainline' : 'none'}
-              />
-            )}
-          </LineChart>
-        </ResponsiveContainer>
+                    return (
+                      <circle
+                        key={payload.key}
+                        cx={cx}
+                        cy={cy}
+                        r={isItemSelected || hasCrossHighlight ? 5.5 : 4}
+                        fill={palette.primary}
+                        fillOpacity={highlighted ? 1 : 0.28}
+                        stroke={isDark ? '#0f172a' : '#ffffff'}
+                        strokeWidth={isItemSelected || hasCrossHighlight ? 2 : 1.5}
+                        className="cursor-pointer"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleItemClick(payload.key);
+                        }}
+                      />
+                    );
+                  }}
+                  activeDot={{
+                    r: 6,
+                    fill: palette.primary,
+                    stroke: isDark ? '#0f172a' : '#ffffff',
+                    strokeWidth: 2,
+                    className: 'cursor-pointer',
+                    onClick: (_e, dotPayload) => {
+                      const wrapped = dotPayload as unknown as {
+                        payload?: LinePointDatum;
+                        index?: number;
+                      };
+                      const item =
+                        wrapped?.payload ??
+                        (typeof wrapped?.index === 'number' ? chartData[wrapped.index] : undefined);
+                      if (item?.key && !(item as LinePointDatum).isForecastPoint) {
+                        handleItemClick(item.key);
+                      }
+                    },
+                  }}
+                />
+                {showTrendLine && chartData.length > 1 && (
+                  <Line
+                    type={trendLineType === 'linear' ? 'linear' : 'monotone'}
+                    name={trendSeriesName}
+                    dataKey="trendValue"
+                    stroke={
+                      palette.id === 'orange' || palette.id === 'amber'
+                        ? palette.colors[3] ?? '#2563eb'
+                        : rechartsTheme.trendStroke
+                    }
+                    strokeWidth={2}
+                    strokeDasharray="5 4"
+                    dot={false}
+                    activeDot={false}
+                    legendType={showLegend ? 'plainline' : 'none'}
+                  />
+                )}
+                {showForecast && chartData.length > 1 && (
+                  <Line
+                    type="monotone"
+                    name="Forecast"
+                    dataKey="forecastValue"
+                    stroke={rechartsTheme.trendStroke}
+                    strokeWidth={2}
+                    strokeDasharray="3 3"
+                    dot={{ r: 3.5, fill: rechartsTheme.trendStroke }}
+                    connectNulls={false}
+                  />
+                )}
+              </ComposedChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
       );
     }
 
@@ -978,7 +2322,13 @@ export function VisualCard({
             <ResponsiveContainer width="100%" height="100%">
               <PieChart>
                 <Tooltip
-                  content={<ChartTooltip aggregation={visual.aggregation} valueLabel={valueLabel} />}
+                  content={
+                    <ChartTooltip
+                      aggregation={visual.aggregation}
+                      valueLabel={valueLabel}
+                      columnFormat={activeColumnFormat}
+                    />
+                  }
                 />
                 <Pie
                   data={pieData}
@@ -1054,6 +2404,7 @@ export function VisualCard({
     }
 
     if (visual.type === 'table') {
+      const useCondFmt = Boolean(visual.tableConditionalFormatting);
       return (
         <div className="scrollbar-thin h-full overflow-auto">
           <table className="w-full border-collapse text-left text-xs">
@@ -1076,6 +2427,16 @@ export function VisualCard({
                 const dimmed = !item.isHighlighted;
                 const pct =
                   totalTableSum > 0 ? Math.max(0, (item.value / totalTableSum) * 100) : 0;
+                const intensity =
+                  useCondFmt && maxAbsTableValue > 0
+                    ? Math.min(1, Math.abs(item.value) / maxAbsTableValue)
+                    : 0;
+                const heatTint = useCondFmt
+                  ? item.value >= 0
+                    ? `rgba(16, 185, 129, ${(0.06 + intensity * 0.28).toFixed(3)})`
+                    : `rgba(244, 63, 94, ${(0.06 + intensity * 0.28).toFixed(3)})`
+                  : undefined;
+
                 return (
                   <tr
                     key={item.key}
@@ -1091,11 +2452,34 @@ export function VisualCard({
                     <td className="max-w-[180px] truncate px-3 py-2 text-slate-800 dark:text-slate-200">
                       {item.label}
                     </td>
-                    <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-900 dark:text-slate-100">
-                      {formatMetricValue(item.value, visual.aggregation, false)}
+                    <td
+                      style={heatTint ? { backgroundColor: heatTint } : undefined}
+                      className="px-3 py-2 text-right font-mono tabular-nums text-slate-900 dark:text-slate-100"
+                    >
+                      {formatMetricValue(
+                        item.value,
+                        visual.aggregation,
+                        false,
+                        activeColumnFormat
+                      )}
                     </td>
                     <td className="px-3 py-2 text-right font-mono text-slate-500 tabular-nums dark:text-slate-400">
-                      {pct.toFixed(1)}%
+                      {useCondFmt ? (
+                        <div className="flex items-center justify-end gap-1.5">
+                          <span className="h-1.5 w-12 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700">
+                            <span
+                              className="block h-full rounded-full"
+                              style={{
+                                width: `${Math.min(100, pct)}%`,
+                                backgroundColor: palette.primary,
+                              }}
+                            />
+                          </span>
+                          <span>{pct.toFixed(1)}%</span>
+                        </div>
+                      ) : (
+                        `${pct.toFixed(1)}%`
+                      )}
                     </td>
                   </tr>
                 );
@@ -1179,22 +2563,63 @@ export function VisualCard({
     ? `rgba(15, 23, 42, ${bgAlpha})`
     : `rgba(255, 255, 255, ${bgAlpha})`;
 
+  const chartAriaSummary = buildChartAriaSummary(
+    visual,
+    activeAggResult,
+    valueLabel,
+    activeColumnFormat
+  );
+
+  const accessibleTable = useMemo(() => {
+    if (visual.type === 'table' || visual.type === 'slicer') return null;
+    return buildAccessibleTableModel(visual, activeAggResult, valueLabel, activeColumnFormat);
+  }, [visual, activeAggResult, valueLabel, activeColumnFormat]);
+
+  const handleCardKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
+    if (e.target !== e.currentTarget) return;
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      onSelect(visual.id);
+      return;
+    }
+    if (isReadOnly) return;
+    const action = computeKeyboardMoveOrResize(visual, e.key, e.shiftKey);
+    if (!action) return;
+    e.preventDefault();
+    onSelect(visual.id);
+    if (action.kind === 'update') {
+      onUpdate(visual.id, action.patch);
+    } else if (action.kind === 'reorder' && onMoveOrder) {
+      onMoveOrder(visual.id, action.direction);
+      requestAnimationFrame(() => {
+        cardRef.current?.focus();
+      });
+    }
+  };
+
   return (
     <section
       ref={cardRef}
-      aria-label={visual.title}
+      data-visual-card-id={visual.id}
+      tabIndex={0}
+      role="region"
+      aria-roledescription="dashboard visual"
+      aria-label={`${chartAriaSummary} ${isReadOnly ? '' : 'Use arrow keys to move or Shift plus arrow keys to resize.'}`}
+      onKeyDown={handleCardKeyDown}
       onClick={() => onSelect(visual.id)}
       onDragOver={(e) => {
+        if (isReadOnly) return;
         e.preventDefault();
         onDragEnterCard(visual.id);
       }}
       onDrop={(e) => {
+        if (isReadOnly) return;
         e.preventDefault();
         e.stopPropagation();
         onDropOnCard(visual.id, e.clientX);
       }}
       onAnimationEnd={() => setHasEntered(true)}
-      className={`group relative col-span-12 flex flex-col rounded-xl border transition-shadow ${colSpanClass} ${
+      className={`group relative col-span-12 flex flex-col rounded-xl border transition-shadow focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:outline-none ${colSpanClass} ${
         !hasEntered && !isBeingDragged ? 'animate-visual-enter' : ''
       } ${
         isDragTarget
@@ -1218,8 +2643,9 @@ export function VisualCard({
     >
       {/* Visual header (drag handle + editable title + actions) */}
       <div
-        draggable={!editingTitle}
+        draggable={!editingTitle && !isReadOnly}
         onDragStart={(e) => {
+          if (isReadOnly) return;
           e.dataTransfer.effectAllowed = 'move';
           e.dataTransfer.setData('text/plain', visual.id);
           const cardRect =
@@ -1227,14 +2653,18 @@ export function VisualCard({
             (e.currentTarget as HTMLElement).getBoundingClientRect();
           onDragStartCard(visual.id, e.clientX - cardRect.left);
         }}
-        className="flex h-11 shrink-0 cursor-grab items-center justify-between gap-2 border-b border-slate-100 px-3 active:cursor-grabbing dark:border-slate-800"
+        className={`flex h-11 shrink-0 items-center justify-between gap-2 border-b border-slate-100 px-3 dark:border-slate-800 ${
+          isReadOnly ? '' : 'cursor-grab active:cursor-grabbing'
+        }`}
       >
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
-          <GripVertical
-            className="h-4 w-4 shrink-0 text-slate-300 transition-colors group-hover:text-slate-500 dark:text-slate-600 dark:group-hover:text-slate-400"
-            aria-hidden="true"
-          />
-          {editingTitle ? (
+          {!isReadOnly && (
+            <GripVertical
+              className="h-4 w-4 shrink-0 text-slate-300 transition-colors group-hover:text-slate-500 dark:text-slate-600 dark:group-hover:text-slate-400"
+              aria-hidden="true"
+            />
+          )}
+          {editingTitle && !isReadOnly ? (
             <input
               type="text"
               value={titleDraft}
@@ -1252,6 +2682,10 @@ export function VisualCard({
               aria-label="Edit visual title"
               className="w-full rounded border border-blue-500 bg-white px-2 py-0.5 text-sm font-semibold text-slate-900 focus:outline-none dark:bg-slate-800 dark:text-slate-100"
             />
+          ) : isReadOnly ? (
+            <span className="truncate px-1 py-0.5 font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
+              {visual.title}
+            </span>
           ) : (
             <button
               type="button"
@@ -1284,38 +2718,144 @@ export function VisualCard({
               Clear
             </button>
           )}
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onRemove(visual.id);
-            }}
-            aria-label={`Remove ${visual.title}`}
-            title="Remove visual"
-            className="rounded p-1 text-slate-400 opacity-60 transition-opacity hover:bg-red-50 hover:text-red-600 group-hover:opacity-100 focus-visible:opacity-100 dark:hover:bg-red-950/60 dark:hover:text-red-400"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-          </button>
+          {!isReadOnly && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onRemove(visual.id);
+              }}
+              aria-label={`Remove ${visual.title}`}
+              title="Remove visual"
+              className="rounded p-1 text-slate-400 opacity-60 transition-opacity hover:bg-red-50 hover:text-red-600 group-hover:opacity-100 focus-visible:opacity-100 dark:hover:bg-red-950/60 dark:hover:text-red-400"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </button>
+          )}
         </div>
       </div>
 
       {/* Body */}
-      <div className="min-h-0 flex-1 overflow-hidden p-1.5" style={{ height: `${bodyHeight}px` }}>
-        {renderChartBody()}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-1.5" style={{ height: `${bodyHeight}px` }}>
+        {canDrill && (
+          <nav
+            aria-label="Date drill-down path"
+            className="mb-1 flex items-center justify-between gap-2 border-b border-slate-100 px-2 pb-1 text-[11px] dark:border-slate-800"
+          >
+            <div className="flex min-w-0 items-center gap-1 text-slate-600 dark:text-slate-300">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (visual.drillPath) onUpdate(visual.id, { drillPath: undefined });
+                }}
+                className={`rounded px-1 py-0.5 transition-colors ${
+                  !visual.drillPath?.year
+                    ? 'font-semibold text-blue-600 dark:text-blue-400'
+                    : 'hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                All Years
+              </button>
+              {visual.drillPath?.year && (
+                <>
+                  <ChevronRight className="h-3 w-3 shrink-0 text-slate-400" />
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (visual.drillPath?.quarter) {
+                        onUpdate(visual.id, { drillPath: { year: visual.drillPath.year } });
+                      }
+                    }}
+                    className={`rounded px-1 py-0.5 transition-colors ${
+                      !visual.drillPath.quarter
+                        ? 'font-semibold text-blue-600 dark:text-blue-400'
+                        : 'hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    {visual.drillPath.year}
+                  </button>
+                </>
+              )}
+              {visual.drillPath?.quarter && (
+                <>
+                  <ChevronRight className="h-3 w-3 shrink-0 text-slate-400" />
+                  <span className="font-semibold text-blue-600 dark:text-blue-400">
+                    {visual.drillPath.quarter}
+                  </span>
+                </>
+              )}
+            </div>
+            {visual.drillPath?.year ? (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onUpdate(visual.id, { drillPath: undefined });
+                }}
+                className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+              >
+                <RotateCcw className="h-2.5 w-2.5" />
+                Reset
+              </button>
+            ) : (
+              <span className="shrink-0 text-[10px] text-slate-400 dark:text-slate-500">
+                Click bar/point to drill
+              </span>
+            )}
+          </nav>
+        )}
+        <div
+          className="min-h-0 flex-1"
+          {...(visual.type !== 'table' && visual.type !== 'slicer'
+            ? { role: 'img', 'aria-label': chartAriaSummary }
+            : {})}
+        >
+          {renderChartBody()}
+        </div>
+
+        {accessibleTable && (
+          <div className="sr-only">
+            <table>
+              <caption>{accessibleTable.caption}</caption>
+              <thead>
+                <tr>
+                  {accessibleTable.headers.map((header, idx) => (
+                    <th key={`${header}_${idx}`} scope="col">
+                      {header}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {accessibleTable.rows.map((cells, rIdx) => (
+                  <tr key={rIdx}>
+                    {cells.map((cell, cIdx) => (
+                      <td key={cIdx}>{cell}</td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
       {/* Bottom-right resize handle */}
-      <button
-        type="button"
-        onPointerDown={handleResizePointerDown}
-        aria-label={`Resize ${visual.title}`}
-        title="Drag to resize visual"
-        className="absolute right-0.5 bottom-0.5 flex h-5 w-5 cursor-nwse-resize items-end justify-end p-1 text-slate-300 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 dark:text-slate-600"
-      >
-        <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
-          <path d="M9 1L1 9M9 5L5 9" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-        </svg>
-      </button>
+      {!isReadOnly && (
+        <button
+          type="button"
+          onPointerDown={handleResizePointerDown}
+          aria-label={`Resize ${visual.title}`}
+          title="Drag to resize visual"
+          className="absolute right-0.5 bottom-0.5 flex h-5 w-5 cursor-nwse-resize items-end justify-end p-1 text-slate-300 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 dark:text-slate-600"
+        >
+          <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+            <path d="M9 1L1 9M9 5L5 9" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+          </svg>
+        </button>
+      )}
     </section>
   );
 }

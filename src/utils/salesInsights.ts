@@ -1,4 +1,10 @@
-import { ColumnSchema, DataRow, VisualConfig } from '../types/bi';
+import {
+  ColumnSchema,
+  DataRow,
+  VisualConfig,
+  isCategoricalColumnType,
+  isNumericColumnType,
+} from '../types/bi';
 import { aggregateData, computeKpiValue, formatMetricValue } from './aggregator';
 import { parseNumericValue } from './dataParser';
 
@@ -35,8 +41,12 @@ export interface SalesInsightsResult {
   recommendations: SalesRecommendation[];
 }
 
-function matchColumnName(columns: ColumnSchema[], type: ColumnSchema['type'], patterns: RegExp[]): string {
-  const candidates = columns.filter((c) => c.type === type);
+function matchColumnName(
+  columns: ColumnSchema[],
+  predicate: (col: ColumnSchema) => boolean,
+  patterns: RegExp[]
+): string {
+  const candidates = columns.filter(predicate);
   for (const pattern of patterns) {
     const found = candidates.find((c) => pattern.test(c.name.toLowerCase()));
     if (found) return found.name;
@@ -45,12 +55,18 @@ function matchColumnName(columns: ColumnSchema[], type: ColumnSchema['type'], pa
 }
 
 export function detectSalesColumns(columns: ColumnSchema[], rows: DataRow[]): DetectedSalesColumns {
-  const numericCols = columns.filter((c) => c.type === 'number');
-  const textCols = columns.filter((c) => c.type === 'text');
+  const numericCols = columns.filter((c) => isNumericColumnType(c.type));
+  const nonIdCatCols = columns.filter(
+    (c) => isCategoricalColumnType(c.type) && c.type !== 'id'
+  );
+  const textCols =
+    nonIdCatCols.length > 0
+      ? nonIdCatCols
+      : columns.filter((c) => isCategoricalColumnType(c.type));
   const dateCols = columns.filter((c) => c.type === 'date');
 
   const salesColumn =
-    matchColumnName(columns, 'number', [
+    matchColumnName(columns, (c) => isNumericColumnType(c.type), [
       /revenue/,
       /sales/,
       /sat[ıi][sş]/,
@@ -67,22 +83,26 @@ export function detectSalesColumns(columns: ColumnSchema[], rows: DataRow[]): De
   const profitColumn =
     matchColumnName(
       columns.filter((c) => c.name !== salesColumn),
-      'number',
+      (c) => isNumericColumnType(c.type),
       [/profit/, /margin/, /m[əe]nf[əe][əe]t/, /xalis/, /net/, /earnings/, /qazanc/]
     ) || '';
 
   // Prefer category/region/product/segment text columns with 2..30 unique values
-  const preferredCat = matchColumnName(columns, 'text', [
-    /category/,
-    /kateqoriya/,
-    /product/,
-    /m[əe]hsul/,
-    /region/,
-    /segment/,
-    /country/,
-    /channel/,
-    /brand/,
-  ]);
+  const preferredCat = matchColumnName(
+    columns,
+    (c) => isCategoricalColumnType(c.type) && c.type !== 'id',
+    [
+      /category/,
+      /kateqoriya/,
+      /product/,
+      /m[əe]hsul/,
+      /region/,
+      /segment/,
+      /country/,
+      /channel/,
+      /brand/,
+    ]
+  );
 
   let categoryColumn = preferredCat;
   if (!categoryColumn && textCols.length > 0) {
