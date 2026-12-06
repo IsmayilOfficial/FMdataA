@@ -21,6 +21,7 @@ export interface ColumnSchema {
   type: ColumnType;
   isCalculated?: boolean;
   expression?: string;
+  description?: string;
 }
 
 export type CellValue = string | number | boolean | null | undefined;
@@ -73,15 +74,21 @@ export interface VisualConfig {
   donut?: boolean;
   showTrendLine?: boolean;
   trendLineType?: TrendLineType;
+  trendLineColor?: string;
   showTrendLineLabel?: boolean;
   trendLineLabel?: string;
   showTrendLineSlopeInTooltip?: boolean;
+  highlightTrendlineIntersections?: boolean;
   showForecast?: boolean;
   forecastSteps?: number;
   showConfidenceBand?: boolean;
+  showTrendConfidenceBand?: boolean;
   showRegressionStats?: boolean;
+  showTrendR2?: boolean;
+  showTrendEquation?: boolean;
   anomalyDetection?: 'none' | 'zscore' | 'iqr';
   anomalyThreshold?: number;
+  autoDetectOutliers?: boolean;
   heatmapMode?: 'matrix' | 'correlation';
   gaugeTarget?: number;
   gaugeMin?: number;
@@ -305,6 +312,7 @@ export interface MeasureDef {
   id: string;
   name: string;
   expression: string;
+  description?: string;
 }
 
 export interface ReportPage {
@@ -344,6 +352,7 @@ export interface ReportDocument {
   filters: ActiveFilter[];
   snapshots?: FilterSnapshotBookmark[];
   columnFormats?: Record<string, ColumnNumberFormat>;
+  columnDescriptions?: Record<string, string>;
 }
 
 export interface AggregatedDatum {

@@ -17,6 +17,7 @@ export const EMPTY_REPORT: ReportDocument = {
   filters: [],
   snapshots: [],
   columnFormats: {},
+  columnDescriptions: {},
 };
 
 interface MiniBIDBSchema extends DBSchema {
@@ -85,6 +86,21 @@ export function normalizeColumnFormats(
   return result;
 }
 
+export function normalizeColumnDescriptions(raw: unknown): Record<string, string> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return {};
+  }
+  const result: Record<string, string> = {};
+  for (const [colName, val] of Object.entries(raw as Record<string, unknown>)) {
+    if (!colName || typeof val !== 'string') continue;
+    const trimmed = val.trim().slice(0, 300);
+    if (trimmed.length > 0) {
+      result[colName] = trimmed;
+    }
+  }
+  return result;
+}
+
 function normalizeReportPage(page: ReportDocument['pages'][number]) {
   const normalized: ReportDocument['pages'][number] = {
     id: page.id,
@@ -124,6 +140,7 @@ export function normalizeReportDocument(parsed: Partial<ReportDocument>): Report
     activePageId,
     filters: Array.isArray(parsed.filters) ? parsed.filters : [],
     columnFormats: normalizeColumnFormats(parsed.columnFormats),
+    columnDescriptions: normalizeColumnDescriptions(parsed.columnDescriptions),
   };
 
   if (Array.isArray(parsed.rawColumns)) doc.rawColumns = parsed.rawColumns;

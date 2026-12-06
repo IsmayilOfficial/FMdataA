@@ -8,6 +8,7 @@ import {
   CartesianGrid,
   Cell,
   ComposedChart,
+  Dot,
   Funnel,
   FunnelChart,
   LabelList,
@@ -15,6 +16,7 @@ import {
   Line,
   Pie,
   PieChart,
+  ReferenceDot,
   ReferenceLine,
   ResponsiveContainer,
   Scatter,
@@ -51,7 +53,9 @@ import {
   AnomalyMethod,
   advanceDrillPath,
   computeTrendRegression,
+  detectAnomaliesIQR,
   detectLineAnomalies,
+  detectTrendlineIntersections,
 } from '../utils/analyticsMath';
 import { useRechartsTheme } from '../context/RechartsThemeContext';
 import {
@@ -137,6 +141,11 @@ interface TooltipPayloadDatum extends CrossHighlightedDatum {
   anomalyMethod?: AnomalyMethod;
   anomalyScore?: number;
   anomalyDirection?: 'high' | 'low' | 'normal';
+  isAutoOutlier?: boolean;
+  outlierDirection?: 'high' | 'low' | 'normal';
+  outlierScore?: number;
+  isTrendIntersection?: boolean;
+  trendIntersectionKind?: 'exact' | 'crossing' | 'none';
 }
 
 interface TrendlineTooltipMetadata {
@@ -146,6 +155,8 @@ interface TrendlineTooltipMetadata {
   seriesName: string;
   slope: number | null;
   formulaLabel: string;
+  color?: string;
+  rSquared?: number;
 }
 
 interface CustomTooltipProps {
@@ -261,8 +272,25 @@ function ChartTooltip({
         </p>
       )}
 
+      {item.isAutoOutlier && (
+        <p className="mt-1 font-medium text-orange-600 dark:text-orange-400">
+          IQR Outlier ({item.outlierDirection === 'high' ? 'high' : 'low'} · excluded from trendline)
+        </p>
+      )}
+
+      {item.isTrendIntersection && (
+        <p className="mt-1 font-medium text-amber-600 dark:text-amber-400">
+          {item.trendIntersectionKind === 'exact'
+            ? 'Intersects regression trendline'
+            : 'Crosses regression trendline'}
+        </p>
+      )}
+
       {showSlopeMeta && resolvedSlope !== null && (
-        <div className="mt-1.5 space-y-0.5 border-t border-slate-100 pt-1 text-[11px] dark:border-slate-800">
+        <div
+          data-trend-slope={resolvedSlope}
+          className="mt-1.5 space-y-0.5 border-t border-slate-100 pt-1 text-[11px] dark:border-slate-800"
+        >
           <p className="flex items-center justify-between gap-3 text-slate-600 dark:text-slate-300">
             <span className="text-slate-500 dark:text-slate-400">
               {trendlineMetadata?.trendType === 'linear' ? 'Trend slope' : 'Instant slope'}:
@@ -273,7 +301,16 @@ function ChartTooltip({
           </p>
           {resolvedTrendValue !== null && (
             <p className="flex items-center justify-between gap-3 text-[10px] text-slate-500 dark:text-slate-400">
-              <span>{trendlineMetadata?.seriesName ?? 'Trend'}</span>
+              <span className="flex items-center gap-1.5">
+                {trendlineMetadata?.color && (
+                  <span
+                    aria-hidden="true"
+                    className="inline-block h-2 w-2 rounded-full"
+                    style={{ backgroundColor: trendlineMetadata.color }}
+                  />
+                )}
+                <span>{trendlineMetadata?.seriesName ?? 'Trend'}</span>
+              </span>
               <span className="font-mono tabular-nums">
                 {formatMetricValue(resolvedTrendValue, aggregation, false, columnFormat)}
               </span>
@@ -281,6 +318,18 @@ function ChartTooltip({
           )}
         </div>
       )}
+
+      {!item.isForecastPoint &&
+        typeof item.confidenceLower === 'number' &&
+        typeof item.confidenceUpper === 'number' && (
+          <p className="mt-1 flex items-center justify-between gap-3 text-[10px] text-slate-500 dark:text-slate-400">
+            <span>Trend 95% CI:</span>
+            <span className="font-mono tabular-nums">
+              {formatMetricValue(item.confidenceLower, aggregation, true, columnFormat)} –{' '}
+              {formatMetricValue(item.confidenceUpper, aggregation, true, columnFormat)}
+            </span>
+          </p>
+        )}
 
       {!item.isForecastPoint && (
         <p className="mt-0.5 text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
@@ -1935,11 +1984,20 @@ export function VisualCard({
       const trendLineType: TrendLineType = visual.trendLineType ?? 'linear';
       const showTrendLineLabel = visual.showTrendLineLabel ?? true;
       const showTrendLineSlopeInTooltip = Boolean(visual.showTrendLineSlopeInTooltip);
-      const showRegressionStats = visual.showRegressionStats ?? true;
+      const highlightTrendlineIntersections = Boolean(visual.highlightTrendlineIntersections);
+      const showRegressionFallback = visual.showRegressionStats ?? true;
+      const showTrendR2 = visual.showTrendR2 ?? showRegressionFallback;
+      const showTrendEquation = visual.showTrendEquation ?? showRegressionFallback;
       const showForecast = Boolean(visual.showForecast);
       const forecastSteps = showForecast ? Math.max(1, Math.min(12, visual.forecastSteps ?? 3)) : 0;
-      const showConfidenceBand = showForecast && (visual.showConfidenceBand ?? true);
+      const showTrendConfidenceBand =
+        Boolean(visual.showTrendConfidenceBand) &&
+        (showTrendLine || showForecast) &&
+        chartData.length > 1;
+      const showForecastConfidenceBand = showForecast && (visual.showConfidenceBand ?? true);
+      const showConfidenceBand = showTrendConfidenceBand || showForecastConfidenceBand;
       const anomalyMethod: AnomalyMethod = visual.anomalyDetection ?? 'none';
+      const autoDetectOutliers = Boolean(visual.autoDetectOutliers);
       const showXAxis = visual.showXAxis ?? true;
       const showYAxis = visual.showYAxis ?? true;
       const yAxisFormat = visual.yAxisFormat ?? 'none';
@@ -1955,17 +2013,25 @@ export function VisualCard({
       );
       const anomalyCount = anomalies.filter((a) => a.isAnomaly).length;
 
+      const autoOutliers = autoDetectOutliers
+        ? detectAnomaliesIQR(
+            chartData.map((d) => d.value),
+            1.5
+          )
+        : [];
+      const autoOutlierCount = autoOutliers.filter((o) => o.isAnomaly).length;
+
       let meanValue = 0;
       let autoFormulaLabel = '';
       let trendSeriesName = 'Linear trend';
       let trendRegressionSlope: number | null = null;
       let trendRSquared = 0;
       let trendEquation = '';
+      let intersectionCount = 0;
 
       interface LinePointDatum extends TooltipPayloadDatum {
         highlightValue: number | null;
-        confidenceBase?: number;
-        confidenceBandDelta?: number;
+        confidenceRange?: [number, number];
       }
 
       let lineData: LinePointDatum[] = chartData.map((d, idx) => ({
@@ -1975,6 +2041,9 @@ export function VisualCard({
         anomalyMethod,
         anomalyScore: anomalies[idx]?.score,
         anomalyDirection: anomalies[idx]?.direction,
+        isAutoOutlier: autoOutliers[idx]?.isAnomaly ?? false,
+        outlierDirection: autoOutliers[idx]?.direction,
+        outlierScore: autoOutliers[idx]?.score,
       }));
 
       if ((showTrendLine || showForecast) && chartData.length > 0) {
@@ -1983,7 +2052,7 @@ export function VisualCard({
           trendLineType,
           visual.aggregation,
           activeColumnFormat,
-          { forecastSteps }
+          { forecastSteps, excludeOutliersIQR: autoDetectOutliers }
         );
         meanValue = regression.meanValue;
         autoFormulaLabel = regression.formulaLabel;
@@ -1992,21 +2061,52 @@ export function VisualCard({
         trendRSquared = regression.rSquared;
         trendEquation = regression.equation;
         const resolvedTrendFormula = visual.trendLineLabel?.trim() || regression.formulaLabel;
-        lineData = lineData.map((d, idx) => ({
-          ...d,
-          trendValue: regression.values[idx],
-          trendSlope: regression.slopes[idx],
-          trendLineType,
-          trendFormulaLabel: resolvedTrendFormula,
-          // Anchor forecast seamlessly to the last actual point
-          ...(showForecast && idx === lineData.length - 1
-            ? {
-                forecastValue: regression.values[idx],
-                confidenceBase: regression.values[idx],
-                confidenceBandDelta: 0,
-              }
-            : {}),
-        }));
+        const intersections =
+          highlightTrendlineIntersections && chartData.length > 1
+            ? detectTrendlineIntersections(
+                chartData.map((d) => d.value),
+                regression.values
+              )
+            : [];
+        intersectionCount = intersections.filter((pt) => pt.isIntersection).length;
+
+        lineData = lineData.map((d, idx) => {
+          const band = regression.confidenceBands[idx];
+          const trendBandProps =
+            showTrendConfidenceBand && band
+              ? {
+                  confidenceLower: Math.min(band.lower, band.upper),
+                  confidenceUpper: Math.max(band.lower, band.upper),
+                  confidenceRange: [
+                    Math.min(band.lower, band.upper),
+                    Math.max(band.lower, band.upper),
+                  ] as [number, number],
+                }
+              : showForecastConfidenceBand && idx === lineData.length - 1
+                ? {
+                    confidenceRange: [regression.values[idx], regression.values[idx]] as [
+                      number,
+                      number,
+                    ],
+                  }
+                : {};
+          return {
+            ...d,
+            trendValue: regression.values[idx],
+            trendSlope: regression.slopes[idx],
+            trendLineType,
+            trendFormulaLabel: resolvedTrendFormula,
+            isTrendIntersection: intersections[idx]?.isIntersection ?? false,
+            trendIntersectionKind: intersections[idx]?.kind ?? 'none',
+            ...trendBandProps,
+            // Anchor forecast seamlessly to the last actual point
+            ...(showForecast && idx === lineData.length - 1
+              ? {
+                  forecastValue: regression.values[idx],
+                }
+              : {}),
+          };
+        });
 
         if (showForecast && regression.forecastPoints.length > 0) {
           for (const fp of regression.forecastPoints) {
@@ -2028,16 +2128,22 @@ export function VisualCard({
               forecastValue: fp.predicted,
               confidenceLower: lower,
               confidenceUpper: upper,
-              confidenceBase: lower,
-              confidenceBandDelta: Math.max(0, upper - lower),
+              ...(showForecastConfidenceBand
+                ? { confidenceRange: [lower, upper] as [number, number] }
+                : {}),
             });
           }
         }
       }
 
       const resolvedTrendLabel = visual.trendLineLabel?.trim() || autoFormulaLabel;
+      const resolvedTrendColor =
+        visual.trendLineColor?.trim() ||
+        (palette.id === 'orange' || palette.id === 'amber'
+          ? palette.colors[3] ?? '#2563eb'
+          : rechartsTheme.trendStroke);
       const trendlineTooltipMetadata: TrendlineTooltipMetadata | undefined =
-        showTrendLine && chartData.length > 0
+        (showTrendLine || showForecast) && chartData.length > 0
           ? {
               enabled: true,
               showSlope: showTrendLineSlopeInTooltip,
@@ -2045,28 +2151,78 @@ export function VisualCard({
               seriesName: trendSeriesName,
               slope: trendRegressionSlope,
               formulaLabel: resolvedTrendLabel,
+              color: resolvedTrendColor,
+              rSquared: trendRSquared,
             }
           : undefined;
 
-      const showTopMetaBar =
-        ((showTrendLine || showForecast) && showRegressionStats && chartData.length > 1) ||
-        anomalyMethod !== 'none';
+      const showChartRegressionReadout =
+        (showTrendLine || showForecast) &&
+        chartData.length > 1 &&
+        (showTrendR2 || showTrendEquation);
+
+      const showIntersectionStrip =
+        highlightTrendlineIntersections && (showTrendLine || showForecast) && chartData.length > 1;
+      const intersectionDots = showIntersectionStrip
+        ? lineData.filter((pt) => pt.isTrendIntersection && !pt.isForecastPoint)
+        : [];
+      const intersectionStyle =
+        trendLineType === 'polynomial'
+          ? {
+              dotFill: '#8b5cf6',
+              dotStroke: '#6d28d9',
+              ringFill: '#8b5cf6',
+              ringStroke: '#7c3aed',
+              dotRadius: 6,
+              refRadius: 10,
+              refDash: '3 2',
+            }
+          : {
+              dotFill: '#f59e0b',
+              dotStroke: '#b45309',
+              ringFill: '#f59e0b',
+              ringStroke: '#d97706',
+              dotRadius: 5.5,
+              refRadius: 9.5,
+              refDash: undefined,
+            };
+
+      const autoOutlierDots = autoDetectOutliers
+        ? lineData.filter((pt) => pt.isAutoOutlier && !pt.isForecastPoint)
+        : [];
 
       return (
         <div className="flex h-full flex-col">
-          {showTopMetaBar && (
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-3 py-1 text-[11px] dark:border-slate-800">
-              {(showTrendLine || showForecast) && showRegressionStats && chartData.length > 1 ? (
-                <div className="flex min-w-0 items-center gap-2 text-slate-600 dark:text-slate-300">
-                  <span className="font-mono font-semibold text-slate-800 tabular-nums dark:text-slate-100">
-                    R² = {trendRSquared.toFixed(3)}
-                  </span>
-                  <span className="truncate font-mono text-[10px] text-slate-500 dark:text-slate-400">
-                    {trendEquation}
-                  </span>
-                </div>
-              ) : (
-                <span />
+          {(anomalyMethod !== 'none' || showIntersectionStrip || autoDetectOutliers) && (
+            <div className="flex flex-wrap items-center justify-end gap-3 border-b border-slate-100 px-3 py-1 text-[11px] dark:border-slate-800">
+              {autoDetectOutliers && (
+                <span
+                  className={`shrink-0 font-medium tabular-nums ${
+                    autoOutlierCount > 0
+                      ? 'text-orange-600 dark:text-orange-400'
+                      : 'text-emerald-600 dark:text-emerald-400'
+                  }`}
+                >
+                  {autoOutlierCount === 0
+                    ? '0 IQR outliers'
+                    : `${autoOutlierCount} IQR ${autoOutlierCount === 1 ? 'outlier' : 'outliers'}${
+                        showTrendLine || showForecast ? ' (excluded from trend)' : ''
+                      }`}
+                </span>
+              )}
+              {showIntersectionStrip && (
+                <span
+                  className={`shrink-0 font-medium tabular-nums ${
+                    trendLineType === 'polynomial'
+                      ? 'text-violet-600 dark:text-violet-400'
+                      : 'text-amber-600 dark:text-amber-400'
+                  }`}
+                >
+                  {intersectionCount}{' '}
+                  {intersectionCount === 1
+                    ? 'trendline intersection'
+                    : 'trendline intersections'}
+                </span>
               )}
               {anomalyMethod !== 'none' && (
                 <span
@@ -2083,7 +2239,26 @@ export function VisualCard({
               )}
             </div>
           )}
-          <div className="min-h-0 flex-1">
+          <div className="relative min-h-0 flex-1">
+            {showChartRegressionReadout && (
+              <div
+                aria-label="Trendline regression statistics"
+                className={`pointer-events-none absolute top-1.5 z-10 flex max-w-[calc(100%-5rem)] flex-wrap items-center gap-2 rounded-md border border-slate-200/80 bg-white/90 px-2 py-0.5 text-[11px] shadow-2xs backdrop-blur-xs dark:border-slate-700/80 dark:bg-slate-900/90 ${
+                  showYAxis ? 'left-[68px]' : 'left-3'
+                }`}
+              >
+                {showTrendR2 && (
+                  <span className="font-mono font-semibold text-slate-800 tabular-nums dark:text-slate-100">
+                    R² = {trendRSquared.toFixed(3)}
+                  </span>
+                )}
+                {showTrendEquation && trendEquation && (
+                  <span className="truncate font-mono text-[10px] text-slate-600 dark:text-slate-300">
+                    {trendEquation}
+                  </span>
+                )}
+              </div>
+            )}
             <ResponsiveContainer width="100%" height="100%">
               <ComposedChart data={lineData} margin={{ top: 10, right: 16, left: 4, bottom: 16 }}>
                 {showGridLines && (
@@ -2127,29 +2302,20 @@ export function VisualCard({
                   />
                 )}
                 {showConfidenceBand && (
-                  <>
-                    <Area
-                      type="monotone"
-                      dataKey="confidenceBase"
-                      stackId="confBand"
-                      stroke="none"
-                      fill="transparent"
-                      legendType="none"
-                      isAnimationActive={false}
-                      activeDot={false}
-                    />
-                    <Area
-                      type="monotone"
-                      name="95% CI"
-                      dataKey="confidenceBandDelta"
-                      stackId="confBand"
-                      stroke="none"
-                      fill={rechartsTheme.trendStroke}
-                      fillOpacity={0.18}
-                      isAnimationActive={false}
-                      activeDot={false}
-                    />
-                  </>
+                  <Area
+                    type="monotone"
+                    name="95% CI"
+                    dataKey="confidenceRange"
+                    stroke={resolvedTrendColor}
+                    strokeOpacity={0.34}
+                    strokeWidth={1}
+                    strokeDasharray="3 3"
+                    fill={resolvedTrendColor}
+                    fillOpacity={0.18}
+                    legendType={showLegend ? 'rect' : 'none'}
+                    isAnimationActive={false}
+                    activeDot={false}
+                  />
                 )}
                 {showTrendLine && chartData.length > 0 && (
                   <ReferenceLine
@@ -2182,6 +2348,35 @@ export function VisualCard({
                     isAnimationActive={false}
                   />
                 )}
+                {intersectionDots.map((pt) => (
+                  <ReferenceDot
+                    key={`ref_xsect_${pt.key}`}
+                    x={pt.label}
+                    y={pt.value}
+                    r={intersectionStyle.refRadius}
+                    fill={intersectionStyle.ringFill}
+                    fillOpacity={0.22}
+                    stroke={intersectionStyle.ringStroke}
+                    strokeWidth={1.75}
+                    strokeDasharray={intersectionStyle.refDash}
+                    ifOverflow="extendDomain"
+                    className="pointer-events-none"
+                  />
+                ))}
+                {autoOutlierDots.map((pt) => (
+                  <ReferenceDot
+                    key={`ref_outlier_${pt.key}`}
+                    x={pt.label}
+                    y={pt.value}
+                    r={10}
+                    fill="rgba(249, 115, 22, 0.16)"
+                    stroke="#ea580c"
+                    strokeWidth={1.75}
+                    strokeDasharray="3 2"
+                    ifOverflow="extendDomain"
+                    className="pointer-events-none"
+                  />
+                ))}
                 <Line
                   type={showTrendLine ? 'monotone' : 'linear'}
                   name={valueLabel}
@@ -2204,7 +2399,10 @@ export function VisualCard({
                       return <g key={`empty_${payload?.key ?? Math.random()}`} />;
                     }
                     const isAnomaly = Boolean(payload.isAnomaly);
-                    if (!showDots && !isAnomaly) {
+                    const isAutoOutlier = Boolean(payload.isAutoOutlier);
+                    const isTrendIntersection =
+                      showIntersectionStrip && Boolean(payload.isTrendIntersection);
+                    if (!showDots && !isAnomaly && !isTrendIntersection && !isAutoOutlier) {
                       return <g key={`nodot_${payload.key}`} />;
                     }
                     const isItemSelected = selectedKeys.has(payload.key);
@@ -2212,24 +2410,17 @@ export function VisualCard({
                     if (hasCrossHighlight && !highlighted) {
                       return <g key={`dim_${payload.key}`} />;
                     }
-                    if (isAnomaly) {
+                    if (isAutoOutlier) {
+                      const diamondSize = 6.5;
+                      const points = `${cx},${cy - diamondSize} ${cx + diamondSize},${cy} ${cx},${cy + diamondSize} ${cx - diamondSize},${cy}`;
                       return (
-                        <g key={`anom_${payload.key}`}>
-                          <circle
-                            cx={cx}
-                            cy={cy}
-                            r={8}
-                            fill="rgba(244, 63, 94, 0.2)"
-                            stroke="#e11d48"
-                            strokeWidth={1.5}
-                          />
-                          <circle
-                            cx={cx}
-                            cy={cy}
-                            r={4.5}
-                            fill="#e11d48"
-                            stroke={isDark ? '#0f172a' : '#ffffff'}
-                            strokeWidth={1.5}
+                        <g key={`iqr_outlier_${payload.key}`}>
+                          <polygon
+                            points={points}
+                            fill={isAnomaly ? '#e11d48' : isDark ? '#0f172a' : '#ffffff'}
+                            fillOpacity={highlighted ? 1 : 0.45}
+                            stroke="#ea580c"
+                            strokeWidth={2.25}
                             className="cursor-pointer"
                             onClick={(e) => {
                               e.stopPropagation();
@@ -2239,8 +2430,60 @@ export function VisualCard({
                         </g>
                       );
                     }
+                    if (isAnomaly) {
+                      return (
+                        <g key={`anom_${payload.key}`}>
+                          <Dot
+                            cx={cx}
+                            cy={cy}
+                            r={8}
+                            fill="rgba(244, 63, 94, 0.2)"
+                            stroke="#e11d48"
+                            strokeWidth={1.5}
+                          />
+                          <Dot
+                            cx={cx}
+                            cy={cy}
+                            r={isTrendIntersection ? intersectionStyle.dotRadius : 4.5}
+                            fill="#e11d48"
+                            stroke={
+                              isTrendIntersection
+                                ? intersectionStyle.dotStroke
+                                : isDark
+                                  ? '#0f172a'
+                                  : '#ffffff'
+                            }
+                            strokeWidth={isTrendIntersection ? 2 : 1.5}
+                            className="cursor-pointer"
+                            onClick={(_dotProps, e) => {
+                              e?.stopPropagation();
+                              handleItemClick(payload.key);
+                            }}
+                          />
+                        </g>
+                      );
+                    }
+                    if (isTrendIntersection) {
+                      return (
+                        <Dot
+                          key={`xsect_dot_${payload.key}`}
+                          cx={cx}
+                          cy={cy}
+                          r={intersectionStyle.dotRadius}
+                          fill={intersectionStyle.dotFill}
+                          fillOpacity={highlighted ? 1 : 0.45}
+                          stroke={isDark ? '#0f172a' : '#ffffff'}
+                          strokeWidth={2}
+                          className="cursor-pointer"
+                          onClick={(_dotProps, e) => {
+                            e?.stopPropagation();
+                            handleItemClick(payload.key);
+                          }}
+                        />
+                      );
+                    }
                     return (
-                      <circle
+                      <Dot
                         key={payload.key}
                         cx={cx}
                         cy={cy}
@@ -2250,8 +2493,8 @@ export function VisualCard({
                         stroke={isDark ? '#0f172a' : '#ffffff'}
                         strokeWidth={isItemSelected || hasCrossHighlight ? 2 : 1.5}
                         className="cursor-pointer"
-                        onClick={(e) => {
-                          e.stopPropagation();
+                        onClick={(_dotProps, e) => {
+                          e?.stopPropagation();
                           handleItemClick(payload.key);
                         }}
                       />
@@ -2282,11 +2525,7 @@ export function VisualCard({
                     type={trendLineType === 'linear' ? 'linear' : 'monotone'}
                     name={trendSeriesName}
                     dataKey="trendValue"
-                    stroke={
-                      palette.id === 'orange' || palette.id === 'amber'
-                        ? palette.colors[3] ?? '#2563eb'
-                        : rechartsTheme.trendStroke
-                    }
+                    stroke={resolvedTrendColor}
                     strokeWidth={2}
                     strokeDasharray="5 4"
                     dot={false}
@@ -2299,10 +2538,10 @@ export function VisualCard({
                     type="monotone"
                     name="Forecast"
                     dataKey="forecastValue"
-                    stroke={rechartsTheme.trendStroke}
+                    stroke={resolvedTrendColor}
                     strokeWidth={2}
                     strokeDasharray="3 3"
-                    dot={{ r: 3.5, fill: rechartsTheme.trendStroke }}
+                    dot={{ r: 3.5, fill: resolvedTrendColor }}
                     connectNulls={false}
                   />
                 )}

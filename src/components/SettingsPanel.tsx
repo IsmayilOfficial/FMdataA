@@ -15,6 +15,7 @@ import {
   RotateCcw,
   SlidersHorizontal,
   Table2,
+  Terminal,
   TrendingUp,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
@@ -38,6 +39,14 @@ import { buildDefaultVisualLayoutForType } from '../utils/askDataSchema';
 import { clampColStart } from '../utils/gridSnapping';
 import { COLOR_PALETTES, isGlobalColorSchemeId } from '../utils/palettes';
 
+export interface LoggedTrendSlopeSummary {
+  slope: number | null;
+  intercept: number | null;
+  trendLineType?: TrendLineType;
+  rSquared?: number;
+  equation?: string;
+}
+
 interface SettingsPanelProps {
   selectedVisual: VisualConfig | null;
   columns: ColumnSchema[];
@@ -47,6 +56,7 @@ interface SettingsPanelProps {
   onUpdateVisual: (visualId: string, patch: Partial<VisualConfig>) => void;
   onQuickCreateVisual: (type: VisualType) => void;
   onDuplicateVisual: (visualId: string) => void;
+  onLogTrendSlope?: (visual: VisualConfig) => LoggedTrendSlopeSummary | void;
 }
 
 const VISUAL_TYPE_OPTIONS: Array<{
@@ -88,8 +98,14 @@ export function SettingsPanel({
   onUpdateVisual,
   onQuickCreateVisual,
   onDuplicateVisual,
+  onLogTrendSlope,
 }: SettingsPanelProps) {
-  const { scheme, palette: globalPalette } = useRechartsTheme();
+  const { scheme, palette: globalPalette, trendStroke } = useRechartsTheme();
+  const [lastLoggedDebug, setLastLoggedDebug] = useState<{
+    visualId: string;
+    slope: number | null;
+    intercept: number | null;
+  } | null>(null);
   const defaultFormatColumn = useMemo(
     () =>
       columns.find((c) => isNumericColumnType(c.type))?.name ??
@@ -569,15 +585,21 @@ export function SettingsPanel({
       donut: type === 'pie',
       showTrendLine: false,
       trendLineType: 'linear',
+      trendLineColor: undefined,
       showTrendLineLabel: true,
       trendLineLabel: '',
       showTrendLineSlopeInTooltip: false,
+      highlightTrendlineIntersections: false,
       showForecast: false,
       forecastSteps: 3,
       showConfidenceBand: true,
+      showTrendConfidenceBand: false,
       showRegressionStats: true,
+      showTrendR2: true,
+      showTrendEquation: true,
       anomalyDetection: 'none',
       anomalyThreshold: undefined,
+      autoDetectOutliers: false,
       heatmapMode: type === 'heatmap' ? 'matrix' : undefined,
       gaugeTarget: undefined,
       enableDrillDown: false,
@@ -1075,60 +1097,110 @@ export function SettingsPanel({
         {/* Line Chart Options */}
         {selectedVisual.type === 'line' && (
           <div className="settings-panel-line-chart-options space-y-2.5">
-            <div className="flex items-center justify-between rounded-md border border-slate-200 px-3 py-2 dark:border-slate-700">
-              <label
-                htmlFor="vis-show-trend-line"
-                className="cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-300"
-              >
-                Trend line
-              </label>
-              <button
-                id="vis-show-trend-line"
-                type="button"
-                role="switch"
-                aria-checked={Boolean(selectedVisual.showTrendLine)}
-                aria-label="Trend line"
-                onClick={() =>
-                  onUpdateVisual(selectedVisual.id, {
-                    showTrendLine: !selectedVisual.showTrendLine,
-                  })
-                }
-                className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${
-                  selectedVisual.showTrendLine
-                    ? 'bg-blue-600 dark:bg-blue-500'
-                    : 'bg-slate-300 dark:bg-slate-600'
-                }`}
-              >
-                <span
-                  aria-hidden="true"
-                  className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
-                    selectedVisual.showTrendLine ? 'translate-x-4' : 'translate-x-0'
-                  }`}
-                />
-              </button>
-            </div>
-
             <div>
               <label
                 htmlFor="vis-trend-line-type"
                 className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300"
               >
-                Trend line type
+                Trendline
               </label>
               <select
                 id="vis-trend-line-type"
-                value={selectedVisual.trendLineType ?? 'linear'}
-                onChange={(e) =>
-                  onUpdateVisual(selectedVisual.id, {
-                    trendLineType: e.target.value as TrendLineType,
-                  })
+                aria-label="Trendline"
+                value={
+                  selectedVisual.showTrendLine
+                    ? selectedVisual.trendLineType === 'polynomial'
+                      ? 'polynomial'
+                      : 'linear'
+                    : 'none'
                 }
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val === 'none') {
+                    onUpdateVisual(selectedVisual.id, { showTrendLine: false });
+                  } else {
+                    onUpdateVisual(selectedVisual.id, {
+                      showTrendLine: true,
+                      trendLineType: val as TrendLineType,
+                    });
+                  }
+                }}
                 className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
               >
+                <option value="none">None</option>
                 <option value="linear">Linear</option>
-                <option value="exponential">Exponential</option>
-                <option value="polynomial">Polynomial (2nd degree)</option>
+                <option value="polynomial">Polynomial</option>
               </select>
+            </div>
+
+            <div className="space-y-1.5 rounded-md border border-slate-200 px-3 py-2 dark:border-slate-700">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="vis-trendline-color"
+                  className="text-xs font-medium text-slate-700 dark:text-slate-300"
+                >
+                  Trendline & CI color
+                </label>
+                <div className="flex items-center gap-1.5">
+                  {selectedVisual.trendLineColor && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateVisual(selectedVisual.id, { trendLineColor: undefined })
+                      }
+                      className="rounded px-1.5 py-0.5 text-[10px] font-medium text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                    >
+                      Reset
+                    </button>
+                  )}
+                  <span className="font-mono text-[10px] uppercase text-slate-500 dark:text-slate-400">
+                    {selectedVisual.trendLineColor || 'Auto'}
+                  </span>
+                  <input
+                    id="vis-trendline-color"
+                    type="color"
+                    aria-label="Trendline and confidence band color"
+                    value={
+                      /^#[0-9a-fA-F]{6}$/.test(selectedVisual.trendLineColor ?? '')
+                        ? selectedVisual.trendLineColor!
+                        : /^#[0-9a-fA-F]{6}$/.test(trendStroke)
+                          ? trendStroke
+                          : '#dc2626'
+                    }
+                    onChange={(e) =>
+                      onUpdateVisual(selectedVisual.id, {
+                        trendLineColor: e.target.value,
+                      })
+                    }
+                    className="h-6 w-8 cursor-pointer rounded border border-slate-200 bg-transparent p-0.5 dark:border-slate-700"
+                  />
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 pt-0.5" role="group" aria-label="Preset trendline colors">
+                {['#dc2626', '#f97316', '#ca8a04', '#10b981', '#0ea5e9', '#6366f1', '#ec4899'].map(
+                  (preset) => {
+                    const isActive =
+                      selectedVisual.trendLineColor?.toLowerCase() === preset.toLowerCase();
+                    return (
+                      <button
+                        key={preset}
+                        type="button"
+                        aria-label={`Set trendline color ${preset}`}
+                        aria-pressed={isActive}
+                        onClick={() =>
+                          onUpdateVisual(selectedVisual.id, { trendLineColor: preset })
+                        }
+                        style={{ backgroundColor: preset }}
+                        className={`h-4 w-4 rounded-full border transition-transform hover:scale-110 ${
+                          isActive
+                            ? 'ring-2 ring-blue-500 ring-offset-1 dark:ring-offset-slate-900'
+                            : 'border-white/70 dark:border-slate-700'
+                        }`}
+                      />
+                    );
+                  }
+                )}
+              </div>
             </div>
 
             <div className="space-y-1.5 rounded-md border border-slate-200 px-3 py-2 dark:border-slate-700">
@@ -1160,54 +1232,297 @@ export function SettingsPanel({
               )}
             </div>
 
-            <div className="flex items-center justify-between rounded-md border border-slate-200 px-3 py-2 dark:border-slate-700">
-              <label
-                htmlFor="vis-show-trendline-slope-tooltip"
-                className="cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-300"
-              >
-                Show trendline slope in tooltip
-              </label>
-              <button
-                id="vis-show-trendline-slope-tooltip"
-                type="button"
-                role="switch"
-                aria-checked={Boolean(selectedVisual.showTrendLineSlopeInTooltip)}
-                aria-label="Show trendline slope in tooltip"
-                onClick={() =>
-                  onUpdateVisual(selectedVisual.id, {
-                    showTrendLineSlopeInTooltip: !selectedVisual.showTrendLineSlopeInTooltip,
-                  })
-                }
-                className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${
-                  selectedVisual.showTrendLineSlopeInTooltip
-                    ? 'bg-blue-600 dark:bg-blue-500'
-                    : 'bg-slate-300 dark:bg-slate-600'
-                }`}
-              >
-                <span
-                  aria-hidden="true"
-                  className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
-                    selectedVisual.showTrendLineSlopeInTooltip ? 'translate-x-4' : 'translate-x-0'
+            <div className="rounded-md border border-slate-200 px-3 py-2 dark:border-slate-700">
+              <div className="flex items-center justify-between">
+                <label
+                  htmlFor="vis-show-trendline-slope-tooltip"
+                  className="cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-300"
+                >
+                  Show trendline slope in tooltip
+                </label>
+                <button
+                  id="vis-show-trendline-slope-tooltip"
+                  type="button"
+                  role="switch"
+                  aria-checked={Boolean(
+                    selectedVisual.showTrendLineSlopeInTooltip &&
+                      (selectedVisual.showTrendLine || selectedVisual.showForecast)
+                  )}
+                  aria-label="Show trendline slope in tooltip"
+                  onClick={() => {
+                    const hasActiveTrend = Boolean(
+                      selectedVisual.showTrendLine || selectedVisual.showForecast
+                    );
+                    const nextEnabled = !(
+                      selectedVisual.showTrendLineSlopeInTooltip && hasActiveTrend
+                    );
+                    onUpdateVisual(selectedVisual.id, {
+                      showTrendLineSlopeInTooltip: nextEnabled,
+                      ...(nextEnabled && !hasActiveTrend
+                        ? {
+                            showTrendLine: true,
+                            trendLineType:
+                              selectedVisual.trendLineType === 'polynomial'
+                                ? 'polynomial'
+                                : 'linear',
+                          }
+                        : {}),
+                    });
+                  }}
+                  className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${
+                    selectedVisual.showTrendLineSlopeInTooltip &&
+                    (selectedVisual.showTrendLine || selectedVisual.showForecast)
+                      ? 'bg-blue-600 dark:bg-blue-500'
+                      : 'bg-slate-300 dark:bg-slate-600'
                   }`}
-                />
-              </button>
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
+                      selectedVisual.showTrendLineSlopeInTooltip &&
+                      (selectedVisual.showTrendLine || selectedVisual.showForecast)
+                        ? 'translate-x-4'
+                        : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+              <p className="mt-1 text-[10px] text-slate-400 dark:text-slate-500">
+                {selectedVisual.showTrendLine || selectedVisual.showForecast
+                  ? selectedVisual.showTrendLineSlopeInTooltip
+                    ? `Including ${
+                        selectedVisual.trendLineType === 'polynomial' ? 'instant' : 'linear'
+                      } slope metadata in point tooltips`
+                    : 'Displays regression slope value inside chart tooltips'
+                  : 'Select Linear or Polynomial trendline (or turn on to enable Linear)'}
+              </p>
+            </div>
+
+            <div className="rounded-md border border-slate-200 px-3 py-2 dark:border-slate-700">
+              <div className="flex items-center justify-between">
+                <label
+                  htmlFor="vis-highlight-trendline-intersections"
+                  className="cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-300"
+                >
+                  Highlight trendline intersections
+                </label>
+                <button
+                  id="vis-highlight-trendline-intersections"
+                  type="button"
+                  role="switch"
+                  aria-checked={Boolean(
+                    selectedVisual.highlightTrendlineIntersections &&
+                      (selectedVisual.showTrendLine || selectedVisual.showForecast)
+                  )}
+                  aria-label="Highlight trendline intersections"
+                  onClick={() => {
+                    const hasActiveTrend = Boolean(
+                      selectedVisual.showTrendLine || selectedVisual.showForecast
+                    );
+                    const nextEnabled = !(
+                      selectedVisual.highlightTrendlineIntersections && hasActiveTrend
+                    );
+                    onUpdateVisual(selectedVisual.id, {
+                      highlightTrendlineIntersections: nextEnabled,
+                      ...(nextEnabled && !hasActiveTrend
+                        ? {
+                            showTrendLine: true,
+                            trendLineType:
+                              selectedVisual.trendLineType === 'polynomial'
+                                ? 'polynomial'
+                                : 'linear',
+                          }
+                        : {}),
+                    });
+                  }}
+                  className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${
+                    selectedVisual.highlightTrendlineIntersections &&
+                    (selectedVisual.showTrendLine || selectedVisual.showForecast)
+                      ? 'bg-blue-600 dark:bg-blue-500'
+                      : 'bg-slate-300 dark:bg-slate-600'
+                  }`}
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
+                      selectedVisual.highlightTrendlineIntersections &&
+                      (selectedVisual.showTrendLine || selectedVisual.showForecast)
+                        ? 'translate-x-4'
+                        : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+              <p className="mt-1 text-[10px] text-slate-400 dark:text-slate-500">
+                {selectedVisual.showTrendLine || selectedVisual.showForecast
+                  ? selectedVisual.highlightTrendlineIntersections
+                    ? `Highlighting ${
+                        selectedVisual.trendLineType === 'polynomial' ? 'polynomial' : 'linear'
+                      } intersection dots`
+                    : 'Highlights points meeting or crossing the trendline'
+                  : 'Select Linear or Polynomial trendline (or turn on to enable Linear)'}
+              </p>
             </div>
 
             {/* R² & Equation + Forecast & Confidence Bands */}
             <div className="space-y-2 rounded-md border border-slate-200 px-3 py-2 dark:border-slate-700">
-              <label className="flex cursor-pointer items-center justify-between text-xs font-medium text-slate-700 dark:text-slate-300">
-                <span>Show R² &amp; equation</span>
-                <input
-                  type="checkbox"
-                  checked={selectedVisual.showRegressionStats ?? true}
-                  onChange={(e) =>
-                    onUpdateVisual(selectedVisual.id, {
-                      showRegressionStats: e.target.checked,
-                    })
+              <div className="flex items-center justify-between">
+                <label
+                  htmlFor="vis-show-trend-r2"
+                  className="cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-300"
+                >
+                  Show R² value
+                </label>
+                <button
+                  id="vis-show-trend-r2"
+                  type="button"
+                  role="switch"
+                  aria-checked={
+                    selectedVisual.showTrendR2 ??
+                    selectedVisual.showRegressionStats ??
+                    true
                   }
-                  className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
-                />
-              </label>
+                  aria-label="Show R² value"
+                  onClick={() => {
+                    const current =
+                      selectedVisual.showTrendR2 ??
+                      selectedVisual.showRegressionStats ??
+                      true;
+                    onUpdateVisual(selectedVisual.id, {
+                      showTrendR2: !current,
+                    });
+                  }}
+                  className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${
+                    (selectedVisual.showTrendR2 ??
+                    selectedVisual.showRegressionStats ??
+                    true)
+                      ? 'bg-blue-600 dark:bg-blue-500'
+                      : 'bg-slate-300 dark:bg-slate-600'
+                  }`}
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
+                      (selectedVisual.showTrendR2 ??
+                      selectedVisual.showRegressionStats ??
+                      true)
+                        ? 'translate-x-4'
+                        : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between">
+                <label
+                  htmlFor="vis-show-trend-equation"
+                  className="cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-300"
+                >
+                  Show equation string
+                </label>
+                <button
+                  id="vis-show-trend-equation"
+                  type="button"
+                  role="switch"
+                  aria-checked={
+                    selectedVisual.showTrendEquation ??
+                    selectedVisual.showRegressionStats ??
+                    true
+                  }
+                  aria-label="Show equation string"
+                  onClick={() => {
+                    const current =
+                      selectedVisual.showTrendEquation ??
+                      selectedVisual.showRegressionStats ??
+                      true;
+                    onUpdateVisual(selectedVisual.id, {
+                      showTrendEquation: !current,
+                    });
+                  }}
+                  className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${
+                    (selectedVisual.showTrendEquation ??
+                    selectedVisual.showRegressionStats ??
+                    true)
+                      ? 'bg-blue-600 dark:bg-blue-500'
+                      : 'bg-slate-300 dark:bg-slate-600'
+                  }`}
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
+                      (selectedVisual.showTrendEquation ??
+                      selectedVisual.showRegressionStats ??
+                      true)
+                        ? 'translate-x-4'
+                        : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between">
+                <label
+                  htmlFor="vis-show-trend-confidence-band"
+                  className="cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-300"
+                >
+                  Show 95% confidence bands
+                </label>
+                <button
+                  id="vis-show-trend-confidence-band"
+                  type="button"
+                  role="switch"
+                  aria-checked={Boolean(
+                    selectedVisual.showTrendConfidenceBand &&
+                      (selectedVisual.showTrendLine || selectedVisual.showForecast)
+                  )}
+                  aria-label="Show 95% confidence bands"
+                  onClick={() => {
+                    const hasActiveTrend = Boolean(
+                      selectedVisual.showTrendLine || selectedVisual.showForecast
+                    );
+                    const nextEnabled = !(
+                      selectedVisual.showTrendConfidenceBand && hasActiveTrend
+                    );
+                    onUpdateVisual(selectedVisual.id, {
+                      showTrendConfidenceBand: nextEnabled,
+                      ...(nextEnabled && !hasActiveTrend
+                        ? {
+                            showTrendLine: true,
+                            trendLineType:
+                              selectedVisual.trendLineType === 'polynomial'
+                                ? 'polynomial'
+                                : 'linear',
+                          }
+                        : {}),
+                    });
+                  }}
+                  className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${
+                    selectedVisual.showTrendConfidenceBand &&
+                    (selectedVisual.showTrendLine || selectedVisual.showForecast)
+                      ? 'bg-blue-600 dark:bg-blue-500'
+                      : 'bg-slate-300 dark:bg-slate-600'
+                  }`}
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
+                      selectedVisual.showTrendConfidenceBand &&
+                      (selectedVisual.showTrendLine || selectedVisual.showForecast)
+                        ? 'translate-x-4'
+                        : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+              <p className="text-[10px] text-slate-400 dark:text-slate-500">
+                {selectedVisual.showTrendLine || selectedVisual.showForecast
+                  ? selectedVisual.showTrendConfidenceBand
+                    ? `Showing 95% confidence band around ${
+                        selectedVisual.trendLineType === 'polynomial' ? 'polynomial' : 'linear'
+                      } trendline`
+                    : 'Displays 95% confidence intervals around the trendline'
+                  : 'Select Linear or Polynomial trendline (or turn on to enable Linear)'}
+              </p>
 
               <label className="flex cursor-pointer items-center justify-between text-xs font-medium text-slate-700 dark:text-slate-300">
                 <span>Forecast ahead</span>
@@ -1267,6 +1582,92 @@ export function SettingsPanel({
                   </label>
                 </div>
               )}
+
+              <div className="border-t border-slate-100 pt-2 dark:border-slate-800">
+                <button
+                  id="vis-log-trend-slope"
+                  type="button"
+                  onClick={() => {
+                    if (onLogTrendSlope) {
+                      const summary = onLogTrendSlope(selectedVisual);
+                      if (summary) {
+                        setLastLoggedDebug({
+                          visualId: selectedVisual.id,
+                          slope: summary.slope,
+                          intercept: summary.intercept,
+                        });
+                      }
+                    } else {
+                      const fallback = {
+                        visualId: selectedVisual.id,
+                        title: selectedVisual.title,
+                        trendLineType: selectedVisual.trendLineType ?? 'linear',
+                        slope: null,
+                        intercept: null,
+                      };
+                      console.log(`[Mini BI] Regression debug (${selectedVisual.title}):`, fallback);
+                      setLastLoggedDebug({
+                        visualId: selectedVisual.id,
+                        slope: null,
+                        intercept: null,
+                      });
+                    }
+                  }}
+                  className="flex w-full items-center justify-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                >
+                  <Terminal className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
+                  Log Slope
+                </button>
+                {lastLoggedDebug?.visualId === selectedVisual.id && (
+                  <p className="mt-1 text-center font-mono text-[10px] text-slate-500 tabular-nums dark:text-slate-400">
+                    Logged: slope={lastLoggedDebug.slope !== null ? lastLoggedDebug.slope.toFixed(4) : 'null'}, intercept=
+                    {lastLoggedDebug.intercept !== null ? lastLoggedDebug.intercept.toFixed(4) : 'null'}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {/* Auto-detect Outliers (IQR) */}
+            <div className="rounded-md border border-slate-200 px-3 py-2 dark:border-slate-700">
+              <div className="flex items-center justify-between">
+                <label
+                  htmlFor="vis-auto-detect-outliers"
+                  className="cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-300"
+                >
+                  Auto-detect outliers
+                </label>
+                <button
+                  id="vis-auto-detect-outliers"
+                  type="button"
+                  role="switch"
+                  aria-checked={Boolean(selectedVisual.autoDetectOutliers)}
+                  aria-label="Auto-detect outliers"
+                  onClick={() =>
+                    onUpdateVisual(selectedVisual.id, {
+                      autoDetectOutliers: !selectedVisual.autoDetectOutliers,
+                    })
+                  }
+                  className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${
+                    selectedVisual.autoDetectOutliers
+                      ? 'bg-blue-600 dark:bg-blue-500'
+                      : 'bg-slate-300 dark:bg-slate-600'
+                  }`}
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
+                      selectedVisual.autoDetectOutliers ? 'translate-x-4' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+              <p className="mt-1 text-[10px] text-slate-400 dark:text-slate-500">
+                {selectedVisual.autoDetectOutliers
+                  ? selectedVisual.showTrendLine || selectedVisual.showForecast
+                    ? 'IQR (1.5×) outliers highlighted & excluded from trendline fit'
+                    : 'IQR (1.5×) outliers highlighted (excluded when trendline is enabled)'
+                  : 'Detects outliers via IQR (1.5×) and excludes them from trendline fit'}
+              </p>
             </div>
 
             {/* Anomaly Detection */}

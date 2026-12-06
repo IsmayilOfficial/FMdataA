@@ -67,10 +67,21 @@ export function getSampleDataset(): {
   }
 
   const headers = ['Order Date', 'Region', 'Country', 'Category', 'Segment', 'Units', 'Revenue', 'Profit'];
+  const sampleDescriptions: Record<string, string> = {
+    'Order Date': 'Transaction date when the customer order was booked (YYYY-MM-DD).',
+    Region: 'High-level global sales territory used for regional rollups.',
+    Country: 'Customer country within the sales territory.',
+    Category: 'Primary product or service line purchased.',
+    Segment: 'Customer account tier (Enterprise, Mid-Market, or Small Business).',
+    Units: 'Total quantity of licenses or hardware units sold per order.',
+    Revenue: 'Gross order revenue before operating expenses.',
+    Profit: 'Net gross profit earned on the order after direct costs.',
+  };
   const columns: ColumnSchema[] = headers.map((name, idx) => ({
     id: `sample_col_${idx}`,
     name,
     type: detectColumnType(rows, name),
+    description: sampleDescriptions[name],
   }));
 
   const pages: ReportPage[] = [

@@ -43,7 +43,13 @@ import {
   isNumericColumnType,
 } from './types/bi';
 import { RechartsThemeProvider } from './context/RechartsThemeContext';
-import { computeKpiValue, filterRows, formatMetricValue } from './utils/aggregator';
+import {
+  computeKpiValue,
+  computeVisualAggregation,
+  filterRows,
+  formatMetricValue,
+} from './utils/aggregator';
+import { computeTrendRegression } from './utils/analyticsMath';
 import { AuthUser, fetchSharedReport, logoutSession } from './utils/cloudApiClient';
 import { dataEngineClient } from './utils/dataEngineClient';
 import {
@@ -886,6 +892,14 @@ export default function App() {
         nextColumnFormats = cloned;
       }
 
+      let nextColumnDescriptions = prev.columnDescriptions;
+      if (options?.renamed && prev.columnDescriptions?.[options.renamed.oldName]) {
+        const cloned = { ...prev.columnDescriptions };
+        cloned[options.renamed.newName] = cloned[options.renamed.oldName];
+        delete cloned[options.renamed.oldName];
+        nextColumnDescriptions = cloned;
+      }
+
       if (isPageDataset) {
         const pages = prev.pages.map((p) =>
           p.id === activePage.id
@@ -905,6 +919,7 @@ export default function App() {
           pages,
           filters: nextFilters,
           columnFormats: nextColumnFormats,
+          columnDescriptions: nextColumnDescriptions,
         };
       }
 
@@ -921,6 +936,7 @@ export default function App() {
         pages,
         filters: nextFilters,
         columnFormats: nextColumnFormats,
+        columnDescriptions: nextColumnDescriptions,
       };
     });
   };
@@ -1065,6 +1081,26 @@ export default function App() {
       return {
         ...prev,
         columnFormats: nextFormats,
+      };
+    });
+  };
+
+  const handleUpdateColumnDescription = (
+    columnName: string,
+    description: string | null
+  ) => {
+    recordUndoPoint();
+    setReport((prev) => {
+      const nextDescriptions = { ...(prev.columnDescriptions ?? {}) };
+      const trimmed = description?.trim() ?? '';
+      if (!trimmed) {
+        delete nextDescriptions[columnName];
+      } else {
+        nextDescriptions[columnName] = trimmed.slice(0, 300);
+      }
+      return {
+        ...prev,
+        columnDescriptions: nextDescriptions,
       };
     });
   };
@@ -1689,6 +1725,46 @@ export default function App() {
       }),
     }));
     setSelectedVisualId(newId);
+  };
+
+  const handleLogTrendSlope = (visual: VisualConfig) => {
+    const aggResult = computeVisualAggregation(
+      activeRows,
+      activeColumns,
+      visual,
+      activePageFilters,
+      slicerVisualIds,
+      activeMeasures
+    );
+    const trendType = visual.trendLineType ?? 'linear';
+    const regression = computeTrendRegression(
+      aggResult.chartData,
+      trendType,
+      visual.aggregation,
+      report.columnFormats?.[visual.valueField],
+      {
+        forecastSteps: visual.showForecast
+          ? Math.max(1, Math.min(12, visual.forecastSteps ?? 3))
+          : 0,
+        excludeOutliersIQR: Boolean(visual.autoDetectOutliers),
+      }
+    );
+
+    const payload = {
+      visualId: visual.id,
+      title: visual.title,
+      trendLineType: trendType,
+      trendLineActive: Boolean(visual.showTrendLine || visual.showForecast),
+      slope: regression.slope,
+      intercept: regression.intercept,
+      rSquared: regression.rSquared,
+      equation: regression.equation,
+      pointCount: aggResult.chartData.length,
+      excludedOutlierCount: regression.excludedOutlierCount,
+    };
+
+    console.log(`[Mini BI] Regression debug (${visual.title}):`, payload);
+    return payload;
   };
 
   const handleMoveVisualOrder = (visualId: string, direction: -1 | 1) => {
@@ -2566,7 +2642,12 @@ export default function App() {
           datasetName={activeDatasetName}
           columns={activeColumns}
           measures={activeMeasures}
+          rows={activeRows}
           rowCount={activeRows.length}
+          columnFormats={report.columnFormats ?? {}}
+          columnDescriptions={report.columnDescriptions ?? {}}
+          isReadOnly={isReadOnly}
+          onUpdateColumnDescription={handleUpdateColumnDescription}
           onQuickAddField={handleQuickAddField}
           onQuickAddMeasure={handleQuickAddMeasure}
           onUploadClick={() => dataFileInputRef.current?.click()}
@@ -2823,6 +2904,7 @@ export default function App() {
                   onUpdateVisual={handleUpdateVisual}
                   onQuickCreateVisual={handleQuickCreateVisual}
                   onDuplicateVisual={handleDuplicateVisual}
+                  onLogTrendSlope={handleLogTrendSlope}
                 />
               )}
             </div>

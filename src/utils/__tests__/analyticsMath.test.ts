@@ -6,6 +6,7 @@ import {
   computeTrendRegression,
   detectAnomaliesIQR,
   detectAnomaliesZScore,
+  detectTrendlineIntersections,
   filterRowsByDrillPath,
   householderQR,
   resolveEffectiveDrillGranularity,
@@ -47,6 +48,7 @@ describe('analyticsMath', () => {
     });
     expect(linear.rSquared).toBeCloseTo(1, 6);
     expect(linear.slope).toBeCloseTo(10, 6);
+    expect(linear.intercept).toBeCloseTo(100, 6);
     expect(linear.equation).toContain('y = ');
     expect(linear.forecastPoints).toHaveLength(3);
     expect(linear.forecastPoints.map((f) => f.label)).toEqual([
@@ -63,6 +65,7 @@ describe('analyticsMath', () => {
       forecastSteps: 3,
     });
     expect(poly.rSquared).toBeGreaterThan(0.95);
+    expect(poly.intercept).toBeCloseTo(poly.values[0], 6);
     expect(poly.equation).toContain('x²');
     expect(poly.forecastPoints).toHaveLength(3);
 
@@ -149,5 +152,83 @@ describe('analyticsMath', () => {
     const onlyQ2 = filterRowsByDrillPath(rows, columns, 'OrderDate', quarterStep!);
     expect(onlyQ2).toHaveLength(2);
     expect(onlyQ2.map((r) => r.Sales)).toEqual([30, 40]);
+  });
+
+  it('detects exact and crossing intersections between data points and regression trendline', () => {
+    // Exact collinear data intersects at every point
+    const exactHits = detectTrendlineIntersections([10, 20, 30], [10, 20, 30]);
+    expect(exactHits.every((p) => p.isIntersection && p.kind === 'exact')).toBe(true);
+
+    // Points crossing a rising trendline near index 2 (exact hit) and between 3 & 4
+    const crossing = detectTrendlineIntersections(
+      [5, 35, 25, 10, 50],
+      [15, 20, 25, 30, 35]
+    );
+    expect(crossing[2].isIntersection).toBe(true);
+    expect(crossing[2].kind).toBe('exact');
+    // Sign flip between idx 0 (-10) and idx 1 (+15): closer point is idx 0
+    expect(crossing[0].isIntersection).toBe(true);
+    expect(crossing[0].kind).toBe('crossing');
+    // Sign flip between idx 3 (-20) and idx 4 (+15): closer point is idx 4
+    expect(crossing[4].isIntersection).toBe(true);
+    expect(crossing[4].kind).toBe('crossing');
+    expect(crossing[1].isIntersection).toBe(false);
+    expect(crossing[3].isIntersection).toBe(false);
+  });
+
+  it('computes 95% in-sample confidence bands around linear and polynomial regression trendlines', () => {
+    const exactLinear = computeTrendRegression(
+      makeSeries([10, 20, 30, 40, 50]),
+      'linear'
+    );
+    expect(exactLinear.confidenceBands).toHaveLength(5);
+    exactLinear.confidenceBands.forEach((band, idx) => {
+      expect(band.lower).toBeCloseTo(exactLinear.values[idx], 8);
+      expect(band.upper).toBeCloseTo(exactLinear.values[idx], 8);
+    });
+
+    const noisyLinear = computeTrendRegression(
+      makeSeries([12, 18, 35, 37, 54]),
+      'linear'
+    );
+    expect(noisyLinear.confidenceBands).toHaveLength(5);
+    const linearWidths = noisyLinear.confidenceBands.map((band, idx) => {
+      expect(band.lower).toBeLessThan(noisyLinear.values[idx]);
+      expect(band.upper).toBeGreaterThan(noisyLinear.values[idx]);
+      return band.upper - band.lower;
+    });
+    // Leverage is minimum at the midpoint (idx 2) and symmetric/wider at the edges (idx 0 & 4)
+    expect(linearWidths[0]).toBeGreaterThan(linearWidths[2]);
+    expect(linearWidths[4]).toBeGreaterThan(linearWidths[2]);
+    expect(linearWidths[0]).toBeCloseTo(linearWidths[4], 6);
+
+    const noisyPoly = computeTrendRegression(
+      makeSeries([52, 48, 54, 62, 72, 90, 108, 134]),
+      'polynomial'
+    );
+    expect(noisyPoly.confidenceBands).toHaveLength(8);
+    noisyPoly.confidenceBands.forEach((band, idx) => {
+      expect(band.lower).toBeLessThan(noisyPoly.values[idx]);
+      expect(band.upper).toBeGreaterThan(noisyPoly.values[idx]);
+    });
+  });
+
+  it('excludes IQR outliers from regression trendline calculation while preserving x positions', () => {
+    // Underlying clean trend is y = 10x + 100, with an extreme outlier at index 2 (1000 instead of 120)
+    const seriesWithSpike = makeSeries([100, 110, 1000, 130, 140, 150, 160]);
+    const skewed = computeTrendRegression(seriesWithSpike, 'linear');
+    expect(skewed.excludedOutlierCount).toBe(0);
+    expect(skewed.slope).not.toBeCloseTo(10, 1);
+
+    const robust = computeTrendRegression(seriesWithSpike, 'linear', 'sum', undefined, {
+      excludeOutliersIQR: true,
+    });
+    expect(robust.outlierIndices).toEqual([2]);
+    expect(robust.excludedOutlierCount).toBe(1);
+    expect(robust.slope).toBeCloseTo(10, 6);
+    expect(robust.rSquared).toBeCloseTo(1, 6);
+    // Trendline evaluated at index 2 still matches clean trend 120 (not shifted!)
+    expect(robust.values[2]).toBeCloseTo(120, 6);
+    expect(robust.values[6]).toBeCloseTo(160, 6);
   });
 });

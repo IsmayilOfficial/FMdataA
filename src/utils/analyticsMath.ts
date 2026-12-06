@@ -10,6 +10,11 @@ import {
 } from '../types/bi';
 import { detectDateOrderForValues, parseDateValue, parseNumericValue } from './dataParser';
 
+export interface TrendConfidenceBandPoint {
+  lower: number;
+  upper: number;
+}
+
 export interface ForecastBandPoint {
   index: number;
   label: string;
@@ -22,13 +27,17 @@ export interface TrendRegressionOutput {
   values: number[];
   slopes: number[];
   slope: number | null;
+  intercept: number | null;
   meanValue: number;
   rSquared: number;
   equation: string;
   formulaLabel: string;
   seriesName: string;
   standardError: number;
+  confidenceBands: TrendConfidenceBandPoint[];
   forecastPoints: ForecastBandPoint[];
+  outlierIndices: number[];
+  excludedOutlierCount: number;
 }
 
 export type AnomalyMethod = 'none' | 'zscore' | 'iqr';
@@ -264,6 +273,8 @@ export function computeTrendRegression(
   _columnFormat?: ColumnNumberFormat,
   options?: {
     forecastSteps?: number;
+    excludeOutliersIQR?: boolean;
+    iqrMultiplier?: number;
   }
 ): TrendRegressionOutput {
   const n = chartData.length;
@@ -274,60 +285,96 @@ export function computeTrendRegression(
       values: [],
       slopes: [],
       slope: null,
+      intercept: null,
       meanValue: 0,
       rSquared: 0,
       equation: '',
       formulaLabel: '',
       seriesName: 'Linear trend',
       standardError: 0,
+      confidenceBands: [],
       forecastPoints: [],
+      outlierIndices: [],
+      excludedOutlierCount: 0,
     };
   }
 
   const yValues = chartData.map((d) => d.value);
-  const meanX = (n - 1) / 2;
-  const meanValue = yValues.reduce((acc, v) => acc + v, 0) / n;
   const lastLabel = chartData[n - 1].label;
 
+  let outlierIndices: number[] = [];
+  if (options?.excludeOutliersIQR && n >= 4) {
+    const iqrResults = detectAnomaliesIQR(yValues, options.iqrMultiplier ?? 1.5);
+    const candidateOutliers = iqrResults.filter((r) => r.isAnomaly).map((r) => r.index);
+    if (n - candidateOutliers.length >= 2) {
+      outlierIndices = candidateOutliers;
+    }
+  }
+  const outlierSet = new Set(outlierIndices);
+  const excludedOutlierCount = outlierIndices.length;
+
+  const inliers = chartData
+    .map((d, idx) => ({ x: idx, y: d.value }))
+    .filter((pt) => !outlierSet.has(pt.x));
+  const mInliers = inliers.length;
+  const inlierX = inliers.map((pt) => pt.x);
+  const inlierY = inliers.map((pt) => pt.y);
+
+  const meanX = inlierX.reduce((acc, x) => acc + x, 0) / mInliers;
+  const meanValue = inlierY.reduce((acc, y) => acc + y, 0) / mInliers;
+
   let varX = 0;
-  for (let i = 0; i < n; i++) {
-    const dx = i - meanX;
+  for (let i = 0; i < mInliers; i++) {
+    const dx = inlierX[i] - meanX;
     varX += dx * dx;
   }
-  const stdX = varX > 0 ? Math.sqrt(varX / n) : 1;
+  const stdX = varX > 0 ? Math.sqrt(varX / mInliers) : 1;
   const toZ = (x: number) => (x - meanX) / stdX;
 
   const computeLinearResult = (): TrendRegressionOutput => {
     let num = 0;
     let den = 0;
-    for (let i = 0; i < n; i++) {
-      const dx = i - meanX;
-      num += dx * (yValues[i] - meanValue);
+    for (let i = 0; i < mInliers; i++) {
+      const dx = inlierX[i] - meanX;
+      num += dx * (inlierY[i] - meanValue);
       den += dx * dx;
     }
     const slope = den > 0 ? num / den : 0;
     const intercept = meanValue - slope * meanX;
     const predicted = chartData.map((_, idx) => intercept + slope * idx);
-    const rSquared = computeRSquared(yValues, predicted);
+    const inlierPredicted = inliers.map((pt) => intercept + slope * pt.x);
+    const rSquared = computeRSquared(inlierY, inlierPredicted);
 
-    // Centered QR matrix for accurate leverage on forecast bands
-    const A = chartData.map((_, i) => [1, toZ(i)]);
-    const qr = householderQR(A, yValues);
-    const df = Math.max(1, n - 2);
+    // Centered QR matrix for accurate leverage on confidence & forecast bands
+    const A = inliers.map((pt) => [1, toZ(pt.x)]);
+    const qr = householderQR(A, inlierY);
+    const df = Math.max(1, mInliers - 2);
     let ssRes = 0;
-    for (let i = 0; i < n; i++) {
-      const err = yValues[i] - predicted[i];
+    for (let i = 0; i < mInliers; i++) {
+      const err = inlierY[i] - inlierPredicted[i];
       ssRes += err * err;
     }
-    const standardError = n > 2 ? Math.sqrt(ssRes / df) : 0;
+    const standardError = mInliers > 2 ? Math.sqrt(ssRes / df) : 0;
     const tCrit = getTCritical95(df);
+
+    const confidenceBands: TrendConfidenceBandPoint[] = chartData.map((_, idx) => {
+      const leverage = qr
+        ? computeLeverageFromR(qr.R, [1, toZ(idx)])
+        : 1 / Math.max(1, mInliers);
+      const margin = mInliers >= 3 ? tCrit * standardError * Math.sqrt(Math.max(0, leverage)) : 0;
+      const pred = predicted[idx];
+      return {
+        lower: pred - margin,
+        upper: pred + margin,
+      };
+    });
 
     const forecastPoints: ForecastBandPoint[] = [];
     for (let s = 1; s <= forecastSteps; s++) {
       const xNew = n - 1 + s;
       const yPred = intercept + slope * xNew;
-      const leverage = qr ? computeLeverageFromR(qr.R, [1, toZ(xNew)]) : 1 + (s * s) / Math.max(1, n);
-      const margin = n >= 3 ? tCrit * standardError * Math.sqrt(1 + leverage) : 0;
+      const leverage = qr ? computeLeverageFromR(qr.R, [1, toZ(xNew)]) : 1 + (s * s) / Math.max(1, mInliers);
+      const margin = mInliers >= 3 ? tCrit * standardError * Math.sqrt(1 + leverage) : 0;
       forecastPoints.push({
         index: xNew,
         label: buildForecastStepLabel(lastLabel, s),
@@ -344,20 +391,22 @@ export function computeTrendRegression(
       values: predicted,
       slopes: chartData.map(() => slope),
       slope,
+      intercept,
       meanValue,
       rSquared,
       equation,
       formulaLabel: `${equation} (R² = ${rSquared.toFixed(3)})`,
       seriesName: 'Linear trend',
       standardError,
+      confidenceBands,
       forecastPoints,
+      outlierIndices,
+      excludedOutlierCount,
     };
   };
 
   if (trendType === 'exponential') {
-    const positivePoints = chartData
-      .map((d, idx) => ({ x: idx, y: d.value }))
-      .filter((p) => p.y > 0);
+    const positivePoints = inliers.filter((p) => p.y > 0);
     if (positivePoints.length >= 2) {
       const m = positivePoints.length;
       const avgX = positivePoints.reduce((acc, p) => acc + p.x, 0) / m;
@@ -373,9 +422,11 @@ export function computeTrendRegression(
       const lnA = avgLnY - b * avgX;
       const a = Math.exp(lnA);
       const predicted = chartData.map((_, idx) => a * Math.exp(b * idx));
+      const inlierPredicted = positivePoints.map((pt) => a * Math.exp(b * pt.x));
+      const inlierPosY = positivePoints.map((pt) => pt.y);
 
       if (Number.isFinite(a) && Number.isFinite(b) && predicted.every(Number.isFinite)) {
-        const rSquared = computeRSquared(yValues, predicted);
+        const rSquared = computeRSquared(inlierPosY, inlierPredicted);
         const A = positivePoints.map((p) => [1, toZ(p.x)]);
         const lnY = positivePoints.map((p) => Math.log(p.y));
         const qr = householderQR(A, lnY);
@@ -389,11 +440,21 @@ export function computeTrendRegression(
         const tCrit = getTCritical95(df);
 
         let ssRes = 0;
-        for (let i = 0; i < n; i++) {
-          const err = yValues[i] - predicted[i];
+        for (let i = 0; i < m; i++) {
+          const err = inlierPosY[i] - inlierPredicted[i];
           ssRes += err * err;
         }
-        const standardError = n > 2 ? Math.sqrt(ssRes / Math.max(1, n - 2)) : 0;
+        const standardError = m > 2 ? Math.sqrt(ssRes / Math.max(1, m - 2)) : 0;
+
+        const confidenceBands: TrendConfidenceBandPoint[] = chartData.map((_, idx) => {
+          const logPred = lnA + b * idx;
+          const leverage = qr ? computeLeverageFromR(qr.R, [1, toZ(idx)]) : 1 / Math.max(1, m);
+          const marginLn = m >= 3 ? tCrit * seLn * Math.sqrt(Math.max(0, leverage)) : 0;
+          return {
+            lower: Math.exp(Math.max(-50, logPred - marginLn)),
+            upper: Math.exp(Math.min(50, logPred + marginLn)),
+          };
+        });
 
         const forecastPoints: ForecastBandPoint[] = [];
         for (let s = 1; s <= forecastSteps; s++) {
@@ -417,26 +478,30 @@ export function computeTrendRegression(
           values: predicted,
           slopes,
           slope: slopes[Math.floor(n / 2)] ?? null,
+          intercept: a,
           meanValue,
           rSquared,
           equation,
           formulaLabel: `${equation} (R² = ${rSquared.toFixed(3)})`,
           seriesName: 'Exponential trend',
           standardError,
+          confidenceBands,
           forecastPoints,
+          outlierIndices,
+          excludedOutlierCount,
         };
       }
     }
     return computeLinearResult();
   }
 
-  if (trendType === 'polynomial' && n >= 3) {
+  if (trendType === 'polynomial' && mInliers >= 3) {
     // Centered & scaled QR design matrix [1, z, z^2] avoids ill-conditioning for large indices
-    const A = chartData.map((_, i) => {
-      const z = toZ(i);
+    const A = inliers.map((pt) => {
+      const z = toZ(pt.x);
       return [1, z, z * z];
     });
-    const qr = householderQR(A, yValues);
+    const qr = householderQR(A, inlierY);
     if (qr) {
       const [c0, c1, c2] = qr.coeffs;
       // Convert polynomial in z = (x - meanX) / stdX back to x:
@@ -452,16 +517,28 @@ export function computeTrendRegression(
         return c0 + c1 * z + c2 * z * z;
       };
       const predicted = chartData.map((_, idx) => evalInZ(idx));
+      const inlierPredicted = inliers.map((pt) => evalInZ(pt.x));
       if (predicted.every(Number.isFinite)) {
-        const rSquared = computeRSquared(yValues, predicted);
-        const df = Math.max(1, n - 3);
+        const rSquared = computeRSquared(inlierY, inlierPredicted);
+        const df = Math.max(1, mInliers - 3);
         let ssRes = 0;
-        for (let i = 0; i < n; i++) {
-          const err = yValues[i] - predicted[i];
+        for (let i = 0; i < mInliers; i++) {
+          const err = inlierY[i] - inlierPredicted[i];
           ssRes += err * err;
         }
-        const standardError = n > 3 ? Math.sqrt(ssRes / df) : 0;
+        const standardError = mInliers > 3 ? Math.sqrt(ssRes / df) : 0;
         const tCrit = getTCritical95(df);
+
+        const confidenceBands: TrendConfidenceBandPoint[] = chartData.map((_, idx) => {
+          const z = toZ(idx);
+          const leverage = computeLeverageFromR(qr.R, [1, z, z * z]);
+          const margin = mInliers >= 4 ? tCrit * standardError * Math.sqrt(Math.max(0, leverage)) : 0;
+          const pred = predicted[idx];
+          return {
+            lower: pred - margin,
+            upper: pred + margin,
+          };
+        });
 
         const forecastPoints: ForecastBandPoint[] = [];
         for (let s = 1; s <= forecastSteps; s++) {
@@ -469,7 +546,7 @@ export function computeTrendRegression(
           const zNew = toZ(xNew);
           const yPred = evalInZ(xNew);
           const leverage = computeLeverageFromR(qr.R, [1, zNew, zNew * zNew]);
-          const margin = n >= 4 ? tCrit * standardError * Math.sqrt(1 + leverage) : 0;
+          const margin = mInliers >= 4 ? tCrit * standardError * Math.sqrt(1 + leverage) : 0;
           forecastPoints.push({
             index: xNew,
             label: buildForecastStepLabel(lastLabel, s),
@@ -488,13 +565,17 @@ export function computeTrendRegression(
           values: predicted,
           slopes,
           slope: slopes[Math.floor(n / 2)] ?? null,
+          intercept: c,
           meanValue,
           rSquared,
           equation,
           formulaLabel: `${equation} (R² = ${rSquared.toFixed(3)})`,
           seriesName: 'Polynomial trend',
           standardError,
+          confidenceBands,
           forecastPoints,
+          outlierIndices,
+          excludedOutlierCount,
         };
       }
     }
@@ -786,3 +867,74 @@ export function filterRowsByDrillPath(
     return true;
   });
 }
+
+export interface TrendlineIntersectionPoint {
+  isIntersection: boolean;
+  kind: 'exact' | 'crossing' | 'none';
+  residual: number;
+}
+
+/**
+ * Identifies data points that intersect with a regression trendline:
+ * - 'exact': point falls within a tight tolerance (<= 2% of value spread) of the trendline
+ * - 'crossing': segment residual changes sign between adjacent points, highlighting the nearest endpoint
+ */
+export function detectTrendlineIntersections(
+  actualValues: number[],
+  trendValues: number[]
+): TrendlineIntersectionPoint[] {
+  const n = actualValues.length;
+  if (n === 0 || trendValues.length !== n) {
+    return actualValues.map(() => ({
+      isIntersection: false,
+      kind: 'none',
+      residual: 0,
+    }));
+  }
+
+  let minVal = Infinity;
+  let maxVal = -Infinity;
+  const residuals: number[] = new Array(n);
+
+  for (let i = 0; i < n; i++) {
+    const y = actualValues[i];
+    const t = trendValues[i];
+    if (Number.isFinite(y)) {
+      if (y < minVal) minVal = y;
+      if (y > maxVal) maxVal = y;
+    }
+    residuals[i] = Number.isFinite(y) && Number.isFinite(t) ? y - t : NaN;
+  }
+
+  const spread = Number.isFinite(minVal) && Number.isFinite(maxVal) ? maxVal - minVal : 0;
+  const tolerance = spread > 0 ? Math.max(1e-6, spread * 0.025) : 1e-6;
+
+  const result: TrendlineIntersectionPoint[] = residuals.map((res) => {
+    if (!Number.isFinite(res)) {
+      return { isIntersection: false, kind: 'none', residual: 0 };
+    }
+    if (Math.abs(res) <= tolerance) {
+      return { isIntersection: true, kind: 'exact', residual: res };
+    }
+    return { isIntersection: false, kind: 'none', residual: res };
+  });
+
+  // Check sign crossings between consecutive points when neither endpoint is already an exact hit
+  for (let i = 1; i < n; i++) {
+    const rPrev = residuals[i - 1];
+    const rCurr = residuals[i];
+    if (!Number.isFinite(rPrev) || !Number.isFinite(rCurr)) continue;
+    if ((rPrev < 0 && rCurr > 0) || (rPrev > 0 && rCurr < 0)) {
+      if (result[i - 1].isIntersection || result[i].isIntersection) continue;
+      const targetIdx = Math.abs(rPrev) <= Math.abs(rCurr) ? i - 1 : i;
+      result[targetIdx] = {
+        isIntersection: true,
+        kind: 'crossing',
+        residual: residuals[targetIdx],
+      };
+    }
+  }
+
+  return result;
+}
+
