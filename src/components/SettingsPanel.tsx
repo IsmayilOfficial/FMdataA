@@ -2,6 +2,7 @@ import {
   Activity,
   BarChart2,
   BarChart3,
+  CheckCircle2,
   CircleDot,
   Copy,
   Filter,
@@ -18,7 +19,7 @@ import {
   Terminal,
   TrendingUp,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AggregationType,
   ColumnNumberFormat,
@@ -106,6 +107,35 @@ export function SettingsPanel({
     slope: number | null;
     intercept: number | null;
   } | null>(null);
+  const [slopeToastVisualId, setSlopeToastVisualId] = useState<string | null>(null);
+  const slopeToastTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    setSlopeToastVisualId(null);
+    if (slopeToastTimerRef.current !== null) {
+      window.clearTimeout(slopeToastTimerRef.current);
+      slopeToastTimerRef.current = null;
+    }
+  }, [selectedVisual?.id]);
+
+  useEffect(() => {
+    return () => {
+      if (slopeToastTimerRef.current !== null) {
+        window.clearTimeout(slopeToastTimerRef.current);
+      }
+    };
+  }, []);
+
+  const triggerSlopeLoggedToast = (visualId: string) => {
+    if (slopeToastTimerRef.current !== null) {
+      window.clearTimeout(slopeToastTimerRef.current);
+    }
+    setSlopeToastVisualId(visualId);
+    slopeToastTimerRef.current = window.setTimeout(() => {
+      setSlopeToastVisualId((current) => (current === visualId ? null : current));
+      slopeToastTimerRef.current = null;
+    }, 2400);
+  };
   const defaultFormatColumn = useMemo(
     () =>
       columns.find((c) => isNumericColumnType(c.type))?.name ??
@@ -618,6 +648,7 @@ export function SettingsPanel({
       colStart: undefined,
       height: layout.height,
       backgroundOpacity: 100,
+      highlightOnClick: undefined,
     });
   };
 
@@ -1584,40 +1615,61 @@ export function SettingsPanel({
               )}
 
               <div className="border-t border-slate-100 pt-2 dark:border-slate-800">
-                <button
-                  id="vis-log-trend-slope"
-                  type="button"
-                  onClick={() => {
-                    if (onLogTrendSlope) {
-                      const summary = onLogTrendSlope(selectedVisual);
-                      if (summary) {
-                        setLastLoggedDebug({
-                          visualId: selectedVisual.id,
-                          slope: summary.slope,
-                          intercept: summary.intercept,
-                        });
+                <div className="flex items-center gap-2">
+                  <button
+                    id="vis-log-trend-slope"
+                    type="button"
+                    onClick={() => {
+                      try {
+                        if (onLogTrendSlope) {
+                          const summary = onLogTrendSlope(selectedVisual);
+                          if (summary) {
+                            setLastLoggedDebug({
+                              visualId: selectedVisual.id,
+                              slope: summary.slope,
+                              intercept: summary.intercept,
+                            });
+                          }
+                          triggerSlopeLoggedToast(selectedVisual.id);
+                        } else {
+                          const fallback = {
+                            visualId: selectedVisual.id,
+                            title: selectedVisual.title,
+                            trendLineType: selectedVisual.trendLineType ?? 'linear',
+                            slope: null,
+                            intercept: null,
+                          };
+                          console.log(
+                            `[Mini BI] Regression debug (${selectedVisual.title}):`,
+                            fallback
+                          );
+                          setLastLoggedDebug({
+                            visualId: selectedVisual.id,
+                            slope: null,
+                            intercept: null,
+                          });
+                          triggerSlopeLoggedToast(selectedVisual.id);
+                        }
+                      } catch {
+                        // Do not show success toast if logging failed
                       }
-                    } else {
-                      const fallback = {
-                        visualId: selectedVisual.id,
-                        title: selectedVisual.title,
-                        trendLineType: selectedVisual.trendLineType ?? 'linear',
-                        slope: null,
-                        intercept: null,
-                      };
-                      console.log(`[Mini BI] Regression debug (${selectedVisual.title}):`, fallback);
-                      setLastLoggedDebug({
-                        visualId: selectedVisual.id,
-                        slope: null,
-                        intercept: null,
-                      });
-                    }
-                  }}
-                  className="flex w-full items-center justify-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
-                >
-                  <Terminal className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
-                  Log Slope
-                </button>
+                    }}
+                    className="flex flex-1 items-center justify-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                  >
+                    <Terminal className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
+                    Log Slope
+                  </button>
+                  {slopeToastVisualId === selectedVisual.id && (
+                    <div
+                      role="status"
+                      aria-live="polite"
+                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-1.5 text-[11px] font-medium text-emerald-700 shadow-xs transition-opacity duration-200 dark:border-emerald-800/70 dark:bg-emerald-950/60 dark:text-emerald-300"
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                      <span>Logged</span>
+                    </div>
+                  )}
+                </div>
                 {lastLoggedDebug?.visualId === selectedVisual.id && (
                   <p className="mt-1 text-center font-mono text-[10px] text-slate-500 tabular-nums dark:text-slate-400">
                     Logged: slope={lastLoggedDebug.slope !== null ? lastLoggedDebug.slope.toFixed(4) : 'null'}, intercept=
@@ -1977,6 +2029,50 @@ export function SettingsPanel({
             </div>
           </div>
         )}
+
+        {/* Interactions (Highlight on click) */}
+        {selectedVisual.type !== 'kpi' &&
+          selectedVisual.type !== 'gauge' &&
+          selectedVisual.type !== 'slicer' &&
+          !isCorrelationHeatmap && (
+            <div className="rounded-md border border-slate-200 px-3 py-2 dark:border-slate-700">
+              <div className="flex items-center justify-between">
+                <label
+                  htmlFor="vis-highlight-on-click"
+                  className="cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-300"
+                >
+                  Highlight on click
+                </label>
+                <button
+                  id="vis-highlight-on-click"
+                  type="button"
+                  role="switch"
+                  aria-checked={selectedVisual.highlightOnClick ?? true}
+                  aria-label="Highlight on click"
+                  onClick={() =>
+                    onUpdateVisual(selectedVisual.id, {
+                      highlightOnClick: !(selectedVisual.highlightOnClick ?? true),
+                    })
+                  }
+                  className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${
+                    (selectedVisual.highlightOnClick ?? true)
+                      ? 'bg-blue-600 dark:bg-blue-500'
+                      : 'bg-slate-300 dark:bg-slate-600'
+                  }`}
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
+                      (selectedVisual.highlightOnClick ?? true) ? 'translate-x-4' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+              <p className="mt-1 text-[10px] text-slate-400 dark:text-slate-500">
+                Clicking a data point filters other compatible visuals on this page
+              </p>
+            </div>
+          )}
 
         {/* Color Palette */}
         <div>

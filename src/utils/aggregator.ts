@@ -136,14 +136,63 @@ function inferColumnDayFirst(rows: DataRow[], fieldName: string): boolean {
   return detectDateOrderForValues(samples);
 }
 
+export function filterCompatibleVisualFilters(
+  filters: ActiveFilter[],
+  columns: ColumnSchema[],
+  pageId?: string
+): ActiveFilter[] {
+  if (filters.length === 0 || columns.length === 0) return [];
+  const colNameSet = new Set(columns.map((c) => c.name));
+  return filters.filter((f) => {
+    if (f.values.length === 0 && !f.relativePreset) return false;
+    if (!colNameSet.has(f.field)) return false;
+    if (pageId && f.pageId && !f.isGlobal && f.pageId !== pageId) return false;
+    return true;
+  });
+}
+
+export function isVisualHighlightSource(
+  visual: VisualConfig,
+  columns: ColumnSchema[]
+): boolean {
+  if (visual.highlightOnClick === false) return false;
+  if (
+    visual.type === 'kpi' ||
+    visual.type === 'gauge' ||
+    visual.type === 'slicer' ||
+    (visual.type === 'heatmap' && visual.heatmapMode === 'correlation')
+  ) {
+    return false;
+  }
+  const categoryField = visual.categoryField || columns[0]?.name || '';
+  return Boolean(categoryField && columns.some((c) => c.name === categoryField));
+}
+
+export function areVisualsCompatibleForHighlight(
+  sourceVisual: VisualConfig,
+  targetVisual: VisualConfig,
+  sourceColumns: ColumnSchema[],
+  targetColumns: ColumnSchema[],
+  sourcePageId?: string,
+  targetPageId?: string
+): boolean {
+  if (sourceVisual.id === targetVisual.id) return false;
+  if (sourcePageId && targetPageId && sourcePageId !== targetPageId) return false;
+  if (!isVisualHighlightSource(sourceVisual, sourceColumns)) return false;
+  const sourceField = sourceVisual.categoryField || sourceColumns[0]?.name || '';
+  if (!sourceField) return false;
+  return targetColumns.some((c) => c.name === sourceField);
+}
+
 export function filterRows(
   rows: DataRow[],
   columns: ColumnSchema[],
   filters: ActiveFilter[],
   excludeVisualId?: string
 ): DataRow[] {
+  const colTypeMap = new Map(columns.map((c) => [c.name, c.type]));
   const isFilterActive = (f: ActiveFilter) =>
-    f.values.length > 0 || Boolean(f.relativePreset);
+    (f.values.length > 0 || Boolean(f.relativePreset)) && colTypeMap.has(f.field);
 
   const applicable = excludeVisualId
     ? filters.filter((f) => f.sourceVisualId !== excludeVisualId && isFilterActive(f))
@@ -151,7 +200,6 @@ export function filterRows(
 
   if (applicable.length === 0) return rows;
 
-  const colTypeMap = new Map(columns.map((c) => [c.name, c.type]));
   const prepared = applicable.map((filter) => {
     const colType = colTypeMap.get(filter.field) ?? 'text';
     const dayFirst = colType === 'date' ? inferColumnDayFirst(rows, filter.field) : false;
@@ -1124,9 +1172,8 @@ export function computeVisualAggregation(
   measures: MeasureDef[] = []
 ): VisualAggregationResult {
   const slicerIdSet = new Set(slicerVisualIds);
-  const externalFilters = filters.filter(
-    (f) => f.sourceVisualId !== visual.id && (f.values.length > 0 || Boolean(f.relativePreset))
-  );
+  const compatibleFilters = filterCompatibleVisualFilters(filters, columns);
+  const externalFilters = compatibleFilters.filter((f) => f.sourceVisualId !== visual.id);
   const externalSlicerFilters = externalFilters.filter((f) => slicerIdSet.has(f.sourceVisualId));
   const externalHighlightFilters = externalFilters.filter((f) => !slicerIdSet.has(f.sourceVisualId));
   const hasCrossHighlight = externalHighlightFilters.length > 0;
@@ -1150,7 +1197,7 @@ export function computeVisualAggregation(
   );
 
   const rawBaselineRows = filterRows(rows, columns, externalSlicerFilters, visual.id);
-  const rawCrossFilteredRows = filterRows(rows, columns, filters, visual.id);
+  const rawCrossFilteredRows = filterRows(rows, columns, compatibleFilters, visual.id);
 
   const baselineRows =
     canDrill && visual.drillPath
@@ -1161,7 +1208,7 @@ export function computeVisualAggregation(
       ? filterRowsByDrillPath(rawCrossFilteredRows, columns, effectiveCategoryField, visual.drillPath)
       : rawCrossFilteredRows;
 
-  const ownFilter = filters.find((f) => f.sourceVisualId === visual.id);
+  const ownFilter = compatibleFilters.find((f) => f.sourceVisualId === visual.id);
   const selectedKeys = new Set(ownFilter?.values ?? []);
   const hasOwnSelection = selectedKeys.size > 0;
 

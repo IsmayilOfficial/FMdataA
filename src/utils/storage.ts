@@ -152,6 +152,7 @@ export function normalizeReportDocument(parsed: Partial<ReportDocument>): Report
   if (Array.isArray(parsed.measures)) doc.measures = parsed.measures;
   if (Array.isArray(parsed.relationships)) doc.relationships = parsed.relationships;
   if (Array.isArray(parsed.snapshots)) doc.snapshots = parsed.snapshots;
+  if (typeof parsed.highlightOnClick === 'boolean') doc.highlightOnClick = parsed.highlightOnClick;
 
   return doc;
 }

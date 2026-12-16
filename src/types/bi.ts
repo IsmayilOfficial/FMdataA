@@ -109,6 +109,7 @@ export interface VisualConfig {
   colStart?: number; // 1..12 snapped starting column on desktop grid
   height: number; // px (220 - 560)
   backgroundOpacity?: number; // 0 - 100%
+  highlightOnClick?: boolean; // default true
 }
 
 export interface HeatmapAxisItem {
@@ -353,6 +354,7 @@ export interface ReportDocument {
   snapshots?: FilterSnapshotBookmark[];
   columnFormats?: Record<string, ColumnNumberFormat>;
   columnDescriptions?: Record<string, string>;
+  highlightOnClick?: boolean;
 }
 
 export interface AggregatedDatum {

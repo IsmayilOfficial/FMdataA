@@ -78,6 +78,7 @@ interface VisualCardProps {
   isSelected: boolean;
   isDark: boolean;
   isReadOnly?: boolean;
+  highlightOnClick?: boolean;
   gridContainerWidth: number;
   zoomScale?: number;
   onSelect: (visualId: string) => void;
@@ -88,7 +89,8 @@ interface VisualCardProps {
     sourceVisualId: string,
     field: string,
     granularity: DateGranularity,
-    key: string
+    key: string,
+    options?: { multiSelect?: boolean }
   ) => void;
   onClearVisualFilter: (sourceVisualId: string) => void;
   onDragStartCard: (visualId: string, grabOffsetX: number) => void;
@@ -409,14 +411,19 @@ interface CustomTreemapContentProps {
   y?: number;
   width?: number;
   height?: number;
+  depth?: number;
   index?: number;
   name?: string;
   value?: number;
-  key?: string;
+  categoryKey?: string;
   colors: string[];
   formattedValue?: string;
   isHighlighted?: boolean;
-  onSelectKey?: (key: string) => void;
+  interactive?: boolean;
+  onSelectKey?: (
+    key: string,
+    event?: { ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean }
+  ) => void;
 }
 
 function CustomTreemapTile(props: CustomTreemapContentProps) {
@@ -425,15 +432,17 @@ function CustomTreemapTile(props: CustomTreemapContentProps) {
     y = 0,
     width = 0,
     height = 0,
+    depth = 1,
     index = 0,
     name = '',
     colors,
     formattedValue = '',
     isHighlighted = true,
+    interactive = true,
     onSelectKey,
-    key: itemKey,
+    categoryKey,
   } = props;
-  if (width <= 2 || height <= 2) return null;
+  if (depth === 0 || width <= 2 || height <= 2) return null;
   const fill = colors[index % Math.max(1, colors.length)] ?? '#2563eb';
   const showLabel = width > 56 && height > 28;
   const showValue = width > 70 && height > 44;
@@ -450,10 +459,12 @@ function CustomTreemapTile(props: CustomTreemapContentProps) {
         fillOpacity={isHighlighted ? 0.9 : 0.25}
         stroke="#ffffff"
         strokeWidth={2}
-        className="cursor-pointer"
+        className={interactive ? 'cursor-pointer' : undefined}
         onClick={(e) => {
           e.stopPropagation();
-          if (itemKey && onSelectKey) onSelectKey(itemKey);
+          if (interactive && categoryKey && onSelectKey) {
+            onSelectKey(categoryKey, e);
+          }
         }}
       />
       {showLabel && (
@@ -562,6 +573,7 @@ export function VisualCard({
   isSelected,
   isDark,
   isReadOnly = false,
+  highlightOnClick = true,
   gridContainerWidth,
   zoomScale = 1,
   onSelect,
@@ -731,14 +743,33 @@ export function VisualCard({
     setHoveredCorrelationCell(null);
   }, [visual.id, heatmapData, correlationData]);
 
+  const canHighlightOnClick =
+    visual.type === 'slicer' || (highlightOnClick && visual.highlightOnClick !== false);
+
+  const displayedTableData = useMemo(() => {
+    if (visual.type !== 'table') return chartData;
+    if (!hasCrossHighlight || hasSameFieldHighlight) return chartData;
+    const subset = chartData.filter((d) => d.filteredCount > 0);
+    const sortMode = visual.sortMode ?? (categoryCol?.type === 'date' ? 'label-asc' : 'value-desc');
+    return [...subset].sort((a, b) => {
+      if (sortMode === 'value-desc') {
+        return b.value - a.value || String(a.sortOrder).localeCompare(String(b.sortOrder));
+      }
+      if (sortMode === 'value-asc') {
+        return a.value - b.value || String(a.sortOrder).localeCompare(String(b.sortOrder));
+      }
+      return String(a.sortOrder).localeCompare(String(b.sortOrder), undefined, { numeric: true });
+    });
+  }, [visual.type, visual.sortMode, categoryCol?.type, chartData, hasCrossHighlight, hasSameFieldHighlight]);
+
   const totalTableSum = useMemo(
-    () => chartData.reduce((acc, d) => acc + Math.max(0, d.value), 0),
-    [chartData]
+    () => displayedTableData.reduce((acc, d) => acc + Math.max(0, d.value), 0),
+    [displayedTableData]
   );
 
   const maxAbsTableValue = useMemo(
-    () => chartData.reduce((m, d) => Math.max(m, Math.abs(d.value)), 0),
-    [chartData]
+    () => displayedTableData.reduce((m, d) => Math.max(m, Math.abs(d.value)), 0),
+    [displayedTableData]
   );
 
   const filteredSlicerItems = useMemo(() => {
@@ -748,7 +779,10 @@ export function VisualCard({
     return chartData.filter((d) => d.label.toLowerCase().includes(q));
   }, [visual.type, chartData, slicerSearch]);
 
-  const handleItemClick = (key: string) => {
+  const handleItemClick = (
+    key: string,
+    event?: { ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean }
+  ) => {
     if (!effectiveCategoryField) return;
     if (canDrill && (effectiveDateGranularity === 'year' || effectiveDateGranularity === 'quarter')) {
       const nextDrill = advanceDrillPath(visual.drillPath, key, effectiveDateGranularity);
@@ -757,7 +791,13 @@ export function VisualCard({
         return;
       }
     }
-    onToggleFilter(visual.id, effectiveCategoryField, effectiveDateGranularity, key);
+    if (!canHighlightOnClick) return;
+    const multiSelect =
+      visual.type === 'slicer' ||
+      Boolean(event?.ctrlKey || event?.metaKey || event?.shiftKey);
+    onToggleFilter(visual.id, effectiveCategoryField, effectiveDateGranularity, key, {
+      multiSelect,
+    });
   };
 
   const commitTitle = () => {
@@ -860,6 +900,13 @@ export function VisualCard({
         false,
         activeColumnFormat
       );
+      const isSubsetActive =
+        hasCrossHighlight &&
+        (baselineKpiResult.count !== kpiResult.count ||
+          Math.abs(baselineKpiResult.value - kpiResult.value) > 1e-6);
+      const formattedBaseline = isSubsetActive
+        ? formatMetricValue(baselineKpiResult.value, visual.aggregation, true, activeColumnFormat)
+        : null;
       const hasSparkline = chartData.length >= 2;
       const sparkGradId = `kpi_spark_${visual.id.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
 
@@ -871,12 +918,19 @@ export function VisualCard({
                 ? activeMeasure.name
                 : `${AGGREGATION_LABELS[visual.aggregation]} of ${effectiveValueField || 'rows'}`}
             </p>
-            <p
-              className="mt-1 font-display text-2xl font-bold tracking-tight tabular-nums sm:text-3xl"
-              style={{ color: palette.primary }}
-            >
-              {formatted}
-            </p>
+            <div className="mt-1 flex flex-wrap items-baseline gap-2">
+              <p
+                className="font-display text-2xl font-bold tracking-tight tabular-nums sm:text-3xl"
+                style={{ color: palette.primary }}
+              >
+                {formatted}
+              </p>
+              {formattedBaseline && (
+                <span className="font-mono text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
+                  of {formattedBaseline}
+                </span>
+              )}
+            </div>
           </div>
 
           {hasSparkline && (
@@ -939,6 +993,10 @@ export function VisualCard({
 
     if (visual.type === 'gauge') {
       const currentVal = kpiResult.value;
+      const isSubsetActive =
+        hasCrossHighlight &&
+        (baselineKpiResult.count !== kpiResult.count ||
+          Math.abs(baselineKpiResult.value - kpiResult.value) > 1e-6);
       const autoTarget =
         currentVal > 0 ? Math.ceil((currentVal * 1.25) / 10) * 10 || currentVal * 1.25 : 100;
       const targetVal =
@@ -991,7 +1049,11 @@ export function VisualCard({
           </div>
           <div className="flex items-center justify-between border-t border-slate-100 pt-1.5 text-[11px] text-slate-500 tabular-nums dark:border-slate-800 dark:text-slate-400">
             <span>0</span>
-            <span>{Math.round(ratio * 100)}%</span>
+            <span>
+              {isSubsetActive
+                ? `Subset of ${formatMetricValue(baselineKpiResult.value, visual.aggregation, true, activeColumnFormat)}`
+                : `${Math.round(ratio * 100)}%`}
+            </span>
             <span>
               {formatMetricValue(targetVal, visual.aggregation, true, activeColumnFormat)}
             </span>
@@ -1233,9 +1295,12 @@ export function VisualCard({
                       >
                         <button
                           type="button"
-                          onClick={() => handleItemClick(rowItem.key)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleItemClick(rowItem.key, e);
+                          }}
                           aria-pressed={isRowSelected}
-                          title={`Filter by ${rowItem.label}`}
+                          title={canHighlightOnClick ? `Filter by ${rowItem.label}` : rowItem.label}
                           className={`w-full truncate rounded px-2 py-1.5 text-left font-medium transition-colors motion-reduce:transition-none ${
                             isRowSelected
                               ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-200'
@@ -1287,7 +1352,10 @@ export function VisualCard({
                           <td key={`${rowItem.key}__${colItem.key}`} className="p-0">
                             <button
                               type="button"
-                              onClick={() => handleItemClick(cell.rowKey)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleItemClick(cell.rowKey, e);
+                              }}
                               onMouseEnter={() =>
                                 setHoveredHeatmapCell({
                                   rowLabel: rowItem.label,
@@ -1378,28 +1446,84 @@ export function VisualCard({
             />
             <Tooltip
               cursor={{ fill: isDark ? 'rgba(148,163,184,0.08)' : 'rgba(15,23,42,0.04)' }}
-              formatter={(value: unknown, name: unknown) => [
-                formatMetricValue(Number(value ?? 0), visual.aggregation, false, activeColumnFormat),
-                String(name ?? ''),
-              ]}
+              content={({ active, payload }) => {
+                if (!active || !payload || payload.length === 0) return null;
+                const rowMeta = payload[0]?.payload as {
+                  label?: string;
+                  total?: number;
+                  count?: number;
+                };
+                return (
+                  <div className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs shadow-sm dark:border-slate-700 dark:bg-slate-900">
+                    <p className="font-medium text-slate-900 dark:text-slate-100">
+                      {rowMeta?.label ?? ''}
+                    </p>
+                    <div className="mt-1 space-y-0.5">
+                      {payload.map((entry) => (
+                        <p
+                          key={String(entry.name)}
+                          className="flex items-center justify-between gap-3 font-mono text-[11px] text-slate-700 tabular-nums dark:text-slate-300"
+                        >
+                          <span className="font-sans text-slate-500 dark:text-slate-400">
+                            {String(entry.name ?? '')}
+                          </span>
+                          <span className="font-semibold text-slate-900 dark:text-white">
+                            {formatMetricValue(
+                              Number(entry.value ?? 0),
+                              visual.aggregation,
+                              false,
+                              activeColumnFormat
+                            )}
+                          </span>
+                        </p>
+                      ))}
+                    </div>
+                    {typeof rowMeta?.total === 'number' && (
+                      <p className="mt-1 border-t border-slate-100 pt-1 font-mono text-[11px] text-slate-600 tabular-nums dark:border-slate-800 dark:text-slate-300">
+                        Total:{' '}
+                        <span className="font-semibold text-slate-900 dark:text-white">
+                          {formatMetricValue(
+                            rowMeta.total,
+                            visual.aggregation,
+                            false,
+                            activeColumnFormat
+                          )}
+                        </span>
+                      </p>
+                    )}
+                  </div>
+                );
+              }}
             />
             <Legend wrapperStyle={{ fontSize: '11px', color: axisTickColor }} />
-            {stackedSeriesKeys.map((seriesName, idx) => (
-              <Bar
-                key={seriesName}
-                name={seriesName}
-                dataKey={`s_${idx}`}
-                stackId="stacked"
-                fill={palette.colors[idx % palette.colors.length]}
-                radius={idx === stackedSeriesKeys.length - 1 ? [4, 4, 0, 0] : [0, 0, 0, 0]}
-                maxBarSize={48}
-                className="cursor-pointer"
-                onClick={(_entry, index) => {
-                  const row = stackedData[index];
-                  if (row?.key) handleItemClick(row.key);
-                }}
-              />
-            ))}
+            {stackedSeriesKeys.map((seriesName, idx) => {
+              const seriesColor = palette.colors[idx % palette.colors.length];
+              return (
+                <Bar
+                  key={seriesName}
+                  name={seriesName}
+                  dataKey={`s_${idx}`}
+                  stackId="stacked"
+                  fill={seriesColor}
+                  radius={idx === stackedSeriesKeys.length - 1 ? [4, 4, 0, 0] : [0, 0, 0, 0]}
+                  maxBarSize={48}
+                  className={canHighlightOnClick ? 'cursor-pointer' : undefined}
+                  onClick={(_entry, index, e) => {
+                    e?.stopPropagation?.();
+                    const row = stackedData[index];
+                    if (row?.key) handleItemClick(row.key, e);
+                  }}
+                >
+                  {stackedData.map((row) => (
+                    <Cell
+                      key={`${seriesName}_${row.key}`}
+                      fill={seriesColor}
+                      fillOpacity={row.isHighlighted ? 0.95 : 0.22}
+                    />
+                  ))}
+                </Bar>
+              );
+            })}
           </BarChart>
         </ResponsiveContainer>
       );
@@ -1461,6 +1585,10 @@ export function VisualCard({
               content={({ active, payload }) => {
                 if (!active || !payload || payload.length === 0) return null;
                 const d = payload[0].payload as ComboDatum;
+                const hasDiff =
+                  hasCrossHighlight &&
+                  (Math.abs(d.baselineBarValue - d.barValue) > 1e-6 ||
+                    Math.abs(d.baselineLineValue - d.lineValue) > 1e-6);
                 return (
                   <div className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs shadow-sm dark:border-slate-700 dark:bg-slate-900">
                     <p className="font-medium text-slate-900 dark:text-slate-100">{d.label}</p>
@@ -1469,6 +1597,11 @@ export function VisualCard({
                       <span className="font-semibold text-slate-900 dark:text-white">
                         {formatMetricValue(d.barValue, visual.aggregation, false, activeColumnFormat)}
                       </span>
+                      {hasDiff && (
+                        <span className="ml-1 text-[10px] text-slate-400">
+                          (of {formatMetricValue(d.baselineBarValue, visual.aggregation, true, activeColumnFormat)})
+                        </span>
+                      )}
                     </p>
                     <p className="mt-0.5 font-mono text-slate-700 tabular-nums dark:text-slate-300">
                       {resolvedSecondaryValueField}:{' '}
@@ -1480,6 +1613,18 @@ export function VisualCard({
                           columnFormats[resolvedSecondaryValueField]
                         )}
                       </span>
+                      {hasDiff && (
+                        <span className="ml-1 text-[10px] text-slate-400">
+                          (of{' '}
+                          {formatMetricValue(
+                            d.baselineLineValue,
+                            visual.secondaryAggregation ?? visual.aggregation,
+                            true,
+                            columnFormats[resolvedSecondaryValueField]
+                          )}
+                          )
+                        </span>
+                      )}
                     </p>
                   </div>
                 );
@@ -1492,10 +1637,11 @@ export function VisualCard({
               dataKey="barValue"
               radius={[4, 4, 0, 0]}
               maxBarSize={44}
-              className="cursor-pointer"
-              onClick={(_entry, index) => {
+              className={canHighlightOnClick ? 'cursor-pointer' : undefined}
+              onClick={(_entry, index, e) => {
+                e?.stopPropagation?.();
                 const item = comboData[index];
-                if (item?.key) handleItemClick(item.key);
+                if (item?.key) handleItemClick(item.key, e);
               }}
             >
               {comboData.map((entry) => (
@@ -1506,6 +1652,20 @@ export function VisualCard({
                 />
               ))}
             </Bar>
+            {hasCrossHighlight && (
+              <Line
+                yAxisId="right"
+                type="monotone"
+                dataKey="baselineLineValue"
+                stroke={lineColor}
+                strokeOpacity={0.22}
+                strokeWidth={1.75}
+                dot={false}
+                activeDot={false}
+                legendType="none"
+                isAnimationActive={false}
+              />
+            )}
             <Line
               yAxisId="right"
               type="monotone"
@@ -1513,7 +1673,58 @@ export function VisualCard({
               dataKey="lineValue"
               stroke={lineColor}
               strokeWidth={2.25}
-              dot={{ r: 3.5, fill: lineColor }}
+              dot={(dotProps) => {
+                const { cx, cy, payload } = dotProps as {
+                  cx?: number;
+                  cy?: number;
+                  payload?: ComboDatum;
+                };
+                if (cx === undefined || cy === undefined || !payload) {
+                  return <g key={`combo_empty_${payload?.key ?? Math.random()}`} />;
+                }
+                return (
+                  <Dot
+                    key={`combo_dot_${payload.key}`}
+                    cx={cx}
+                    cy={cy}
+                    r={payload.isHighlighted ? 4 : 3}
+                    fill={lineColor}
+                    fillOpacity={payload.isHighlighted ? 1 : 0.25}
+                    stroke={isDark ? '#0f172a' : '#ffffff'}
+                    strokeWidth={1.5}
+                    className={canHighlightOnClick ? 'cursor-pointer' : undefined}
+                    onClick={(_p, e) => {
+                      e?.stopPropagation();
+                      handleItemClick(payload.key, e);
+                    }}
+                  />
+                );
+              }}
+              activeDot={(dotProps) => {
+                const { cx, cy, payload } = dotProps as {
+                  cx?: number;
+                  cy?: number;
+                  payload?: ComboDatum;
+                };
+                if (cx === undefined || cy === undefined || !payload) {
+                  return <g key="combo_active_empty" />;
+                }
+                return (
+                  <Dot
+                    cx={cx}
+                    cy={cy}
+                    r={5.5}
+                    fill={lineColor}
+                    stroke={isDark ? '#0f172a' : '#ffffff'}
+                    strokeWidth={2}
+                    className={canHighlightOnClick ? 'cursor-pointer' : undefined}
+                    onClick={(_p, e) => {
+                      e?.stopPropagation();
+                      handleItemClick(payload.key, e);
+                    }}
+                  />
+                );
+              }}
             />
           </ComposedChart>
         </ResponsiveContainer>
@@ -1596,11 +1807,14 @@ export function VisualCard({
             <Scatter
               name={`${effectiveValueField} vs ${resolvedSecondaryValueField}`}
               data={scatterData}
-              className="cursor-pointer"
-              onClick={(node) => {
-                const pt = (node as unknown as { payload?: ScatterPointDatum })?.payload ??
-                  (node as unknown as ScatterPointDatum);
-                if (pt?.key) handleItemClick(pt.key);
+              className={canHighlightOnClick ? 'cursor-pointer' : undefined}
+              onClick={(node, index, e) => {
+                e?.stopPropagation?.();
+                const pt =
+                  (node as unknown as { payload?: ScatterPointDatum })?.payload ??
+                  (node as unknown as ScatterPointDatum) ??
+                  scatterData[index];
+                if (pt?.key) handleItemClick(pt.key, e);
               }}
             >
               {scatterData.map((pt, idx) => (
@@ -1677,10 +1891,11 @@ export function VisualCard({
               dataKey="range"
               maxBarSize={46}
               radius={[4, 4, 4, 4]}
-              className="cursor-pointer"
-              onClick={(_entry, index) => {
+              className={canHighlightOnClick ? 'cursor-pointer' : undefined}
+              onClick={(_entry, index, e) => {
+                e?.stopPropagation?.();
                 const item = waterfallData[index];
-                if (item && !item.isTotal) handleItemClick(item.key);
+                if (item && !item.isTotal) handleItemClick(item.key, e);
               }}
             >
               {waterfallData.map((entry) => {
@@ -1717,8 +1932,11 @@ export function VisualCard({
         .slice(0, 24)
         .map((d) => ({
           name: d.label,
-          key: d.key,
+          categoryKey: d.key,
           value: d.value,
+          baselineValue: d.baselineValue,
+          filteredCount: d.filteredCount,
+          baselineCount: d.baselineCount,
           formattedValue: formatMetricValue(d.value, visual.aggregation, true, activeColumnFormat),
           isHighlighted: d.isHighlighted,
         }));
@@ -1739,14 +1957,46 @@ export function VisualCard({
             nameKey="name"
             isAnimationActive={false}
             content={
-              <CustomTreemapTile colors={palette.colors} onSelectKey={handleItemClick} />
+              <CustomTreemapTile
+                colors={palette.colors}
+                interactive={canHighlightOnClick}
+                onSelectKey={handleItemClick}
+              />
             }
           >
             <Tooltip
-              formatter={(value: unknown, name: unknown) => [
-                formatMetricValue(Number(value ?? 0), visual.aggregation, false, activeColumnFormat),
-                String(name ?? ''),
-              ]}
+              content={({ active, payload }) => {
+                if (!active || !payload || payload.length === 0) return null;
+                const item = payload[0]?.payload as {
+                  name?: string;
+                  value?: number;
+                  baselineValue?: number;
+                  filteredCount?: number;
+                  baselineCount?: number;
+                };
+                if (!item?.name) return null;
+                const val = Number(item.value ?? 0);
+                const baseVal = Number(item.baselineValue ?? val);
+                const hasDiff =
+                  hasCrossHighlight && Math.abs(baseVal - val) > 1e-6;
+                return (
+                  <div className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs shadow-sm dark:border-slate-700 dark:bg-slate-900">
+                    <p className="font-medium text-slate-900 dark:text-slate-100">{item.name}</p>
+                    <p className="mt-1 font-mono text-slate-700 tabular-nums dark:text-slate-300">
+                      {hasDiff ? 'Highlighted' : valueLabel}:{' '}
+                      <span className="font-semibold text-slate-900 dark:text-white">
+                        {formatMetricValue(val, visual.aggregation, false, activeColumnFormat)}
+                      </span>
+                    </p>
+                    {hasDiff && (
+                      <p className="mt-0.5 font-mono text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
+                        Total:{' '}
+                        {formatMetricValue(baseVal, visual.aggregation, false, activeColumnFormat)}
+                      </p>
+                    )}
+                  </div>
+                );
+              }}
             />
           </Treemap>
         </ResponsiveContainer>
@@ -1787,10 +2037,12 @@ export function VisualCard({
               dataKey="value"
               data={funnelNodes}
               isAnimationActive={false}
-              className="cursor-pointer"
-              onClick={(entry) => {
-                const key = (entry as unknown as { key?: string })?.key;
-                if (key) handleItemClick(key);
+              className={canHighlightOnClick ? 'cursor-pointer' : undefined}
+              onClick={(entry, index, e) => {
+                e?.stopPropagation?.();
+                const node = entry as unknown as { payload?: { key?: string }; key?: string };
+                const key = node?.payload?.key ?? node?.key ?? funnelNodes[index]?.key;
+                if (key) handleItemClick(key, e);
               }}
             >
               <LabelList
@@ -1854,10 +2106,11 @@ export function VisualCard({
               stackId={showStackedRemainder ? 'cross' : undefined}
               radius={showStackedRemainder ? [0, 0, 0, 0] : [4, 4, 0, 0]}
               maxBarSize={48}
-              className="cursor-pointer"
-              onClick={(_entry, index) => {
+              className={canHighlightOnClick ? 'cursor-pointer' : undefined}
+              onClick={(_entry, index, e) => {
+                e?.stopPropagation?.();
                 const item = chartData[index];
-                if (item?.key) handleItemClick(item.key);
+                if (item?.key) handleItemClick(item.key, e);
               }}
             >
               {chartData.map((entry) => (
@@ -1874,10 +2127,11 @@ export function VisualCard({
                 stackId="cross"
                 radius={[4, 4, 0, 0]}
                 maxBarSize={48}
-                className="cursor-pointer"
-                onClick={(_entry, index) => {
+                className={canHighlightOnClick ? 'cursor-pointer' : undefined}
+                onClick={(_entry, index, e) => {
+                  e?.stopPropagation?.();
                   const item = chartData[index];
-                  if (item?.key) handleItemClick(item.key);
+                  if (item?.key) handleItemClick(item.key, e);
                 }}
               >
                 {chartData.map((entry) => (
@@ -1939,10 +2193,11 @@ export function VisualCard({
               stackId={showStackedRemainder ? 'cross' : undefined}
               radius={showStackedRemainder ? [0, 0, 0, 0] : [0, 4, 4, 0]}
               maxBarSize={26}
-              className="cursor-pointer"
-              onClick={(_entry, index) => {
+              className={canHighlightOnClick ? 'cursor-pointer' : undefined}
+              onClick={(_entry, index, e) => {
+                e?.stopPropagation?.();
                 const item = slicedBarData[index];
-                if (item?.key) handleItemClick(item.key);
+                if (item?.key) handleItemClick(item.key, e);
               }}
             >
               {slicedBarData.map((entry) => (
@@ -1959,10 +2214,11 @@ export function VisualCard({
                 stackId="cross"
                 radius={[0, 4, 4, 0]}
                 maxBarSize={26}
-                className="cursor-pointer"
-                onClick={(_entry, index) => {
+                className={canHighlightOnClick ? 'cursor-pointer' : undefined}
+                onClick={(_entry, index, e) => {
+                  e?.stopPropagation?.();
                   const item = slicedBarData[index];
-                  if (item?.key) handleItemClick(item.key);
+                  if (item?.key) handleItemClick(item.key, e);
                 }}
               >
                 {slicedBarData.map((entry) => (
@@ -2402,11 +2658,18 @@ export function VisualCard({
                     const isAutoOutlier = Boolean(payload.isAutoOutlier);
                     const isTrendIntersection =
                       showIntersectionStrip && Boolean(payload.isTrendIntersection);
-                    if (!showDots && !isAnomaly && !isTrendIntersection && !isAutoOutlier) {
-                      return <g key={`nodot_${payload.key}`} />;
-                    }
                     const isItemSelected = selectedKeys.has(payload.key);
                     const highlighted = payload.isHighlighted;
+                    if (
+                      !showDots &&
+                      !isAnomaly &&
+                      !isTrendIntersection &&
+                      !isAutoOutlier &&
+                      !isItemSelected &&
+                      !(hasCrossHighlight && highlighted)
+                    ) {
+                      return <g key={`nodot_${payload.key}`} />;
+                    }
                     if (hasCrossHighlight && !highlighted) {
                       return <g key={`dim_${payload.key}`} />;
                     }
@@ -2421,10 +2684,10 @@ export function VisualCard({
                             fillOpacity={highlighted ? 1 : 0.45}
                             stroke="#ea580c"
                             strokeWidth={2.25}
-                            className="cursor-pointer"
+                            className={canHighlightOnClick ? 'cursor-pointer' : undefined}
                             onClick={(e) => {
                               e.stopPropagation();
-                              handleItemClick(payload.key);
+                              handleItemClick(payload.key, e);
                             }}
                           />
                         </g>
@@ -2454,10 +2717,10 @@ export function VisualCard({
                                   : '#ffffff'
                             }
                             strokeWidth={isTrendIntersection ? 2 : 1.5}
-                            className="cursor-pointer"
+                            className={canHighlightOnClick ? 'cursor-pointer' : undefined}
                             onClick={(_dotProps, e) => {
                               e?.stopPropagation();
-                              handleItemClick(payload.key);
+                              handleItemClick(payload.key, e);
                             }}
                           />
                         </g>
@@ -2474,10 +2737,10 @@ export function VisualCard({
                           fillOpacity={highlighted ? 1 : 0.45}
                           stroke={isDark ? '#0f172a' : '#ffffff'}
                           strokeWidth={2}
-                          className="cursor-pointer"
+                          className={canHighlightOnClick ? 'cursor-pointer' : undefined}
                           onClick={(_dotProps, e) => {
                             e?.stopPropagation();
-                            handleItemClick(payload.key);
+                            handleItemClick(payload.key, e);
                           }}
                         />
                       );
@@ -2492,32 +2755,43 @@ export function VisualCard({
                         fillOpacity={highlighted ? 1 : 0.28}
                         stroke={isDark ? '#0f172a' : '#ffffff'}
                         strokeWidth={isItemSelected || hasCrossHighlight ? 2 : 1.5}
-                        className="cursor-pointer"
+                        className={canHighlightOnClick ? 'cursor-pointer' : undefined}
                         onClick={(_dotProps, e) => {
                           e?.stopPropagation();
-                          handleItemClick(payload.key);
+                          handleItemClick(payload.key, e);
                         }}
                       />
                     );
                   }}
-                  activeDot={{
-                    r: 6,
-                    fill: palette.primary,
-                    stroke: isDark ? '#0f172a' : '#ffffff',
-                    strokeWidth: 2,
-                    className: 'cursor-pointer',
-                    onClick: (_e, dotPayload) => {
-                      const wrapped = dotPayload as unknown as {
-                        payload?: LinePointDatum;
-                        index?: number;
-                      };
-                      const item =
-                        wrapped?.payload ??
-                        (typeof wrapped?.index === 'number' ? chartData[wrapped.index] : undefined);
-                      if (item?.key && !(item as LinePointDatum).isForecastPoint) {
-                        handleItemClick(item.key);
-                      }
-                    },
+                  activeDot={(dotProps) => {
+                    const { cx, cy, payload } = dotProps as {
+                      cx?: number;
+                      cy?: number;
+                      payload?: LinePointDatum;
+                    };
+                    if (
+                      cx === undefined ||
+                      cy === undefined ||
+                      !payload ||
+                      payload.isForecastPoint
+                    ) {
+                      return <g key="active_empty" />;
+                    }
+                    return (
+                      <Dot
+                        cx={cx}
+                        cy={cy}
+                        r={6}
+                        fill={palette.primary}
+                        stroke={isDark ? '#0f172a' : '#ffffff'}
+                        strokeWidth={2}
+                        className={canHighlightOnClick ? 'cursor-pointer' : undefined}
+                        onClick={(_p, e) => {
+                          e?.stopPropagation();
+                          handleItemClick(payload.key, e);
+                        }}
+                      />
+                    );
                   }}
                 />
                 {showTrendLine && chartData.length > 1 && (
@@ -2578,10 +2852,11 @@ export function VisualCard({
                   innerRadius={visual.donut ? '52%' : 0}
                   outerRadius="82%"
                   paddingAngle={visual.donut ? 2 : 1}
-                  className="cursor-pointer"
-                  onClick={(_entry, index) => {
+                  className={canHighlightOnClick ? 'cursor-pointer' : undefined}
+                  onClick={(_entry, index, e) => {
+                    e?.stopPropagation?.();
                     const item = pieData[index];
-                    if (item?.key) handleItemClick(item.key);
+                    if (item?.key) handleItemClick(item.key, e);
                   }}
                 >
                   {pieData.map((entry, idx) => {
@@ -2621,7 +2896,10 @@ export function VisualCard({
                 <li key={entry.key}>
                   <button
                     type="button"
-                    onClick={() => handleItemClick(entry.key)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleItemClick(entry.key, e);
+                    }}
                     className={`flex w-full items-center gap-2 rounded px-1 py-0.5 text-left text-xs transition-opacity hover:bg-slate-100 dark:hover:bg-slate-800 ${
                       entry.isHighlighted ? 'opacity-100 font-medium' : 'opacity-35'
                     }`}
@@ -2661,7 +2939,7 @@ export function VisualCard({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {chartData.map((item) => {
+              {displayedTableData.map((item) => {
                 const isRowSelected = selectedKeys.has(item.key);
                 const dimmed = !item.isHighlighted;
                 const pct =
@@ -2679,8 +2957,11 @@ export function VisualCard({
                 return (
                   <tr
                     key={item.key}
-                    onClick={() => handleItemClick(item.key)}
-                    className={`cursor-pointer transition-colors ${
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleItemClick(item.key, e);
+                    }}
+                    className={`${canHighlightOnClick ? 'cursor-pointer' : ''} transition-colors ${
                       isRowSelected
                         ? 'bg-blue-50 font-medium dark:bg-blue-950/60'
                         : hasCrossHighlight && item.isHighlighted
@@ -2943,6 +3224,14 @@ export function VisualCard({
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
+          {hasCrossHighlight && !hasOwnSelection && (
+            <span
+              title="Showing related subset filtered by highlighted selection on this page"
+              className="hidden rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-medium text-blue-700 sm:inline dark:bg-blue-950/60 dark:text-blue-300"
+            >
+              Subset
+            </span>
+          )}
           {hasOwnSelection && (
             <button
               type="button"
@@ -2950,11 +3239,11 @@ export function VisualCard({
                 e.stopPropagation();
                 onClearVisualFilter(visual.id);
               }}
-              title="Clear selection in this visual"
+              title="Clear highlight selection in this visual"
               className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/60"
             >
               <X className="h-3 w-3" />
-              Clear
+              Clear ({selectedKeys.size})
             </button>
           )}
           {!isReadOnly && (

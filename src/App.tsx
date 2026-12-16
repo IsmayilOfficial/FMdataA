@@ -203,6 +203,15 @@ export default function App() {
   undoHistoryRef.current = undoHistory;
   const isReadOnlyRef = useRef<boolean>(isReadOnly);
   isReadOnlyRef.current = isReadOnly;
+  const activePageIdRef = useRef<string>(report.activePageId);
+  const slicerVisualIdsRef = useRef<string[]>([]);
+  const hasOpenOverlayRef = useRef<boolean>(false);
+  hasOpenOverlayRef.current =
+    addModalConfig.open ||
+    dataPreviewOpen ||
+    trendDrawerOpen ||
+    snapshotsDrawerOpen ||
+    workspaceModalOpen;
   const [workerFilteredRows, setWorkerFilteredRows] = useState<DataRow[] | null>(null);
 
   // Sync dark mode class on <html>
@@ -498,6 +507,8 @@ export default function App() {
 
   const hasData = activeColumns.length > 0 && activeRows.length > 0;
 
+  const highlightOnClick = report.highlightOnClick ?? true;
+
   const slicerVisualIds = useMemo(
     () => [
       ...report.pages.flatMap((p) =>
@@ -512,6 +523,8 @@ export default function App() {
     ],
     [report.pages, report.filters]
   );
+  activePageIdRef.current = activePage.id;
+  slicerVisualIdsRef.current = slicerVisualIds;
 
   const seasonalityDetectionEnabled = useMemo(() => {
     if (selectedVisual?.type === 'line') {
@@ -760,6 +773,29 @@ export default function App() {
           target.tagName === 'SELECT' ||
           target.isContentEditable)
       ) {
+        return;
+      }
+
+      if (e.key === 'Escape' && !hasOpenOverlayRef.current) {
+        const slicerSet = new Set(slicerVisualIdsRef.current);
+        const pageId = activePageIdRef.current;
+        const hasChartClickHighlights = reportRef.current.filters.some(
+          (f) =>
+            !slicerSet.has(f.sourceVisualId) &&
+            (f.isGlobal || !f.pageId || f.pageId === pageId)
+        );
+        if (hasChartClickHighlights) {
+          e.preventDefault();
+          recordUndoPoint();
+          setReport((prev) => ({
+            ...prev,
+            filters: prev.filters.filter(
+              (f) =>
+                slicerSet.has(f.sourceVisualId) ||
+                !(f.isGlobal || !f.pageId || f.pageId === pageId)
+            ),
+          }));
+        }
         return;
       }
 
@@ -1679,6 +1715,10 @@ export default function App() {
             }
           : p
       ),
+      filters:
+        patch.highlightOnClick === false && target.type !== 'slicer'
+          ? prev.filters.filter((f) => f.sourceVisualId !== visualId)
+          : prev.filters,
     }));
   };
 
@@ -1901,13 +1941,51 @@ export default function App() {
     }));
   };
 
+  const handleToggleHighlightOnClick = () => {
+    const nextEnabled = !(reportRef.current.highlightOnClick ?? true);
+    recordUndoPoint();
+    setReport((prev) => {
+      if (nextEnabled) {
+        return { ...prev, highlightOnClick: true };
+      }
+      const slicerSet = new Set(
+        prev.pages.flatMap((p) =>
+          p.visuals.filter((v) => v.type === 'slicer').map((v) => v.id)
+        )
+      );
+      return {
+        ...prev,
+        highlightOnClick: false,
+        filters: prev.filters.filter(
+          (f) =>
+            slicerSet.has(f.sourceVisualId) ||
+            f.sourceVisualId.startsWith('filterbar:') ||
+            f.sourceVisualId.startsWith('filterbar_rel:')
+        ),
+      };
+    });
+  };
+
   // Cross-filtering (recorded in undo/redo stack)
   const handleToggleFilter = (
     sourceVisualId: string,
     field: string,
     granularity: DateGranularity,
-    key: string
+    key: string,
+    options?: { multiSelect?: boolean }
   ) => {
+    if (!activeColumns.some((c) => c.name === field)) return;
+    const isSlicerOrFilterBar =
+      slicerVisualIds.includes(sourceVisualId) ||
+      sourceVisualId.startsWith('filterbar:') ||
+      sourceVisualId.startsWith('filterbar_rel:');
+    if (!isSlicerOrFilterBar) {
+      if (!(reportRef.current.highlightOnClick ?? true)) return;
+      const sourceVisual = activePage.visuals.find((v) => v.id === sourceVisualId);
+      if (sourceVisual && sourceVisual.highlightOnClick === false) return;
+    }
+
+    const multiSelect = options?.multiSelect ?? true;
     recordUndoPoint();
     setReport((prev) => {
       const existing = prev.filters.find((f) => f.sourceVisualId === sourceVisualId);
@@ -1930,9 +2008,16 @@ export default function App() {
         const isSameField = existing.field === field && existing.granularity === granularity;
         const currentValues = isSameField ? existing.values : [];
         const hasKey = currentValues.includes(key);
-        const updatedValues = hasKey
-          ? currentValues.filter((v) => v !== key)
-          : [...currentValues, key];
+        let updatedValues: string[];
+
+        if (!multiSelect) {
+          updatedValues =
+            hasKey && currentValues.length === 1 ? [] : [key];
+        } else {
+          updatedValues = hasKey
+            ? currentValues.filter((v) => v !== key)
+            : [...currentValues, key];
+        }
 
         if (updatedValues.length === 0) {
           nextFilters = prev.filters.filter((f) => f.sourceVisualId !== sourceVisualId);
@@ -2708,6 +2793,7 @@ export default function App() {
                   totalRows={activeRows.length}
                   filteredRowsCount={filteredRowCount}
                   snapshotsCount={(report.snapshots ?? []).length}
+                  highlightOnClick={highlightOnClick}
                   onToggleFilterValue={(field, value) =>
                     handleToggleFilter(`filterbar:${field}`, field, 'full', value)
                   }
@@ -2715,6 +2801,9 @@ export default function App() {
                   onRemoveFilterValue={handleRemoveFilterValue}
                   onToggleFilterGlobal={handleToggleFilterGlobal}
                   onToggleAllGlobal={handleToggleAllGlobal}
+                  onToggleHighlightOnClick={
+                    isReadOnly ? undefined : handleToggleHighlightOnClick
+                  }
                   onClearAll={handleClearAllFilters}
                   onOpenSnapshots={() => setSnapshotsDrawerOpen(true)}
                   onRunTrendAnalysis={handleRunTrendAnalysis}
@@ -2868,6 +2957,7 @@ export default function App() {
                             isSelected={selectedVisualId === visual.id}
                             isDark={isDark}
                             isReadOnly={isReadOnly}
+                            highlightOnClick={highlightOnClick}
                             gridContainerWidth={gridWidth}
                             zoomScale={zoomScale}
                             onSelect={setSelectedVisualId}

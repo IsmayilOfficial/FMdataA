@@ -5,6 +5,7 @@ import {
   ChevronDown,
   Filter,
   Globe,
+  MousePointerClick,
   Search,
   TrendingUp,
   X,
@@ -33,6 +34,7 @@ interface FilterBarProps {
   totalRows: number;
   filteredRowsCount: number;
   snapshotsCount?: number;
+  highlightOnClick?: boolean;
   onToggleFilterValue: (field: string, value: string) => void;
   onApplyRelativeDateFilter: (
     field: string,
@@ -42,6 +44,7 @@ interface FilterBarProps {
   onRemoveFilterValue: (filterId: string, value: string) => void;
   onToggleFilterGlobal: (filterId: string) => void;
   onToggleAllGlobal: (isGlobal: boolean) => void;
+  onToggleHighlightOnClick?: () => void;
   onClearAll: () => void;
   onOpenSnapshots: () => void;
   onRunTrendAnalysis: () => void;
@@ -54,11 +57,13 @@ export function FilterBar({
   totalRows,
   filteredRowsCount,
   snapshotsCount = 0,
+  highlightOnClick = true,
   onToggleFilterValue,
   onApplyRelativeDateFilter,
   onRemoveFilterValue,
   onToggleFilterGlobal,
   onToggleAllGlobal,
+  onToggleHighlightOnClick,
   onClearAll,
   onOpenSnapshots,
   onRunTrendAnalysis,
@@ -477,7 +482,9 @@ export function FilterBar({
 
         {chips.length === 0 ? (
           <span className="hidden text-xs text-slate-400 xl:inline dark:text-slate-500">
-            Click any bar, slice, point, table row, or search above to filter.
+            {highlightOnClick
+              ? 'Click any chart data point to filter compatible visuals on this page (Ctrl+click for multi-select).'
+              : 'Highlight on click is off — use search or slicers to filter.'}
           </span>
         ) : (
           <>
@@ -568,6 +575,27 @@ export function FilterBar({
               ? `${totalRows.toLocaleString()} rows`
               : `${filteredRowsCount.toLocaleString()} of ${totalRows.toLocaleString()} rows`}
           </span>
+        )}
+        {onToggleHighlightOnClick && (
+          <button
+            type="button"
+            role="switch"
+            aria-checked={highlightOnClick}
+            onClick={onToggleHighlightOnClick}
+            title={
+              highlightOnClick
+                ? 'Highlight on click enabled — clicking a chart data point filters compatible visuals on this page'
+                : 'Highlight on click disabled — click to enable chart click cross-filtering'
+            }
+            className={`inline-flex shrink-0 items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
+              highlightOnClick
+                ? 'border-blue-300 bg-blue-50 text-blue-700 hover:bg-blue-100 dark:border-blue-700 dark:bg-blue-950/60 dark:text-blue-300 dark:hover:bg-blue-900/60'
+                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+            }`}
+          >
+            <MousePointerClick className="h-3.5 w-3.5 shrink-0" />
+            <span>Highlight on click</span>
+          </button>
         )}
         <button
           type="button"

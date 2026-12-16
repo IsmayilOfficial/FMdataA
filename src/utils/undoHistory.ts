@@ -43,6 +43,7 @@ export interface ReportUndoSnapshot {
   filters: ActiveFilter[];
   columnFormats?: Record<string, ColumnNumberFormat>;
   columnDescriptions?: Record<string, string>;
+  highlightOnClick?: boolean;
   activePageId: string;
   selectedVisualId: string | null;
 }
@@ -172,6 +173,7 @@ export function captureUndoSnapshot(
     filters: cloneFilters(report.filters),
     columnFormats: cloneColumnFormats(report.columnFormats),
     columnDescriptions: report.columnDescriptions ? { ...report.columnDescriptions } : undefined,
+    highlightOnClick: report.highlightOnClick,
     activePageId: report.activePageId,
     selectedVisualId,
   };
@@ -204,6 +206,7 @@ export function restoreUndoSnapshot(
     columnDescriptions: snapshot.columnDescriptions
       ? { ...snapshot.columnDescriptions }
       : report.columnDescriptions,
+    highlightOnClick: snapshot.highlightOnClick,
   };
 }
 

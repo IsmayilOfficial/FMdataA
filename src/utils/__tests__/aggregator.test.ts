@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
   aggregateData,
+  areVisualsCompatibleForHighlight,
   computeKpiValue,
   computeVisualAggregation,
   extractCategoricalValueCounts,
+  filterCompatibleVisualFilters,
   filterRows,
   formatMetricValue,
+  isVisualHighlightSource,
 } from '../aggregator';
 import { ActiveFilter, ColumnSchema, DataRow, VisualConfig } from '../../types/bi';
 
@@ -402,6 +405,197 @@ describe('aggregator engine', () => {
     );
     expect(drillYear.effectiveDateGranularity).toBe('quarter');
     expect(drillYear.chartData.map((d) => d.key)).toEqual(['2025-Q1', '2025-Q2']);
+  });
+
+  it('ignores incompatible filters for missing columns and cross-page non-global scopes', () => {
+    const missingFieldFilter: ActiveFilter = {
+      id: 'flt_missing',
+      sourceVisualId: 'vis_other_page',
+      pageId: 'page_2',
+      isGlobal: false,
+      field: 'Department',
+      granularity: 'full',
+      values: ['Sales'],
+    };
+    const samePageValidFilter: ActiveFilter = {
+      id: 'flt_region',
+      sourceVisualId: 'vis_region',
+      pageId: 'page_1',
+      isGlobal: false,
+      field: 'Region',
+      granularity: 'full',
+      values: ['North'],
+    };
+
+    // filterRows must ignore filters whose field is not in columns rather than returning 0 rows
+    expect(filterRows(rows, columns, [missingFieldFilter])).toHaveLength(3);
+
+    const compatible = filterCompatibleVisualFilters(
+      [missingFieldFilter, samePageValidFilter],
+      columns,
+      'page_1'
+    );
+    expect(compatible).toEqual([samePageValidFilter]);
+  });
+
+  it('determines highlight-on-click source eligibility and visual compatibility accurately', () => {
+    const sourceBar: VisualConfig = {
+      id: 'vis_bar',
+      type: 'bar',
+      title: 'Revenue by Region',
+      categoryField: 'Region',
+      valueField: 'Revenue',
+      aggregation: 'sum',
+      dateGranularity: 'month',
+      colorPalette: 'theme',
+      colSpan: 6,
+      height: 300,
+    };
+    const targetKpi: VisualConfig = {
+      id: 'vis_kpi',
+      type: 'kpi',
+      title: 'Total Revenue',
+      categoryField: 'Region',
+      valueField: 'Revenue',
+      aggregation: 'sum',
+      dateGranularity: 'month',
+      colorPalette: 'theme',
+      colSpan: 4,
+      height: 180,
+    };
+    const targetPie: VisualConfig = {
+      id: 'vis_pie',
+      type: 'pie',
+      title: 'Revenue by VIP',
+      categoryField: 'IsVIP',
+      valueField: 'Revenue',
+      aggregation: 'sum',
+      dateGranularity: 'month',
+      colorPalette: 'theme',
+      colSpan: 6,
+      height: 300,
+    };
+    const corrHeatmap: VisualConfig = {
+      id: 'vis_corr',
+      type: 'heatmap',
+      heatmapMode: 'correlation',
+      title: 'Correlations',
+      categoryField: 'Region',
+      valueField: 'Revenue',
+      aggregation: 'sum',
+      dateGranularity: 'month',
+      colorPalette: 'theme',
+      colSpan: 6,
+      height: 300,
+    };
+    const disabledSource: VisualConfig = {
+      ...sourceBar,
+      id: 'vis_disabled',
+      highlightOnClick: false,
+    };
+
+    expect(isVisualHighlightSource(sourceBar, columns)).toBe(true);
+    expect(isVisualHighlightSource(targetKpi, columns)).toBe(false);
+    expect(isVisualHighlightSource(corrHeatmap, columns)).toBe(false);
+    expect(isVisualHighlightSource(disabledSource, columns)).toBe(false);
+
+    // Same page with shared Region column -> compatible
+    expect(
+      areVisualsCompatibleForHighlight(sourceBar, targetKpi, columns, columns, 'p1', 'p1')
+    ).toBe(true);
+    expect(
+      areVisualsCompatibleForHighlight(sourceBar, targetPie, columns, columns, 'p1', 'p1')
+    ).toBe(true);
+
+    // Different page -> not compatible
+    expect(
+      areVisualsCompatibleForHighlight(sourceBar, targetKpi, columns, columns, 'p1', 'p2')
+    ).toBe(false);
+
+    // Target dataset missing source categoryField ('Region') -> not compatible
+    const otherCols: ColumnSchema[] = [
+      { id: 'oc1', name: 'Category', type: 'text' },
+      { id: 'oc2', name: 'Cost', type: 'currency' },
+    ];
+    expect(
+      areVisualsCompatibleForHighlight(sourceBar, targetPie, columns, otherCols, 'p1', 'p1')
+    ).toBe(false);
+  });
+
+  it('highlights clicked source visual and filters compatible sibling visuals to the related subset', () => {
+    const clickFilter: ActiveFilter[] = [
+      {
+        id: 'flt_vis_region',
+        sourceVisualId: 'vis_region',
+        pageId: 'page_1',
+        isGlobal: false,
+        field: 'Region',
+        granularity: 'full',
+        values: ['North'],
+      },
+    ];
+
+    const sourceVisual: VisualConfig = {
+      id: 'vis_region',
+      type: 'column',
+      title: 'Revenue by Region',
+      categoryField: 'Region',
+      valueField: 'Revenue',
+      aggregation: 'sum',
+      dateGranularity: 'month',
+      colorPalette: 'theme',
+      colSpan: 6,
+      height: 300,
+    };
+
+    const siblingPie: VisualConfig = {
+      id: 'vis_vip_pie',
+      type: 'pie',
+      title: 'Revenue by VIP',
+      categoryField: 'IsVIP',
+      valueField: 'Revenue',
+      aggregation: 'sum',
+      dateGranularity: 'month',
+      colorPalette: 'theme',
+      colSpan: 6,
+      height: 300,
+    };
+
+    const siblingTable: VisualConfig = {
+      id: 'vis_date_table',
+      type: 'table',
+      title: 'Revenue by Date',
+      categoryField: 'Date',
+      valueField: 'Revenue',
+      aggregation: 'sum',
+      dateGranularity: 'month',
+      colorPalette: 'theme',
+      colSpan: 6,
+      height: 300,
+    };
+
+    // Source visual retains all sibling categories with isHighlighted toggled
+    const sourceAgg = computeVisualAggregation(rows, columns, sourceVisual, clickFilter, []);
+    expect(sourceAgg.chartData.find((d) => d.key === 'North')?.isHighlighted).toBe(true);
+    expect(sourceAgg.chartData.find((d) => d.key === 'South')?.isHighlighted).toBe(false);
+    expect(sourceAgg.chartData.find((d) => d.key === 'South')?.baselineValue).toBe(750);
+
+    // Compatible sibling pie shows North subset ($1,000 True + $500 False = $1,500 vs $2,250 baseline)
+    const pieAgg = computeVisualAggregation(rows, columns, siblingPie, clickFilter, []);
+    expect(pieAgg.baselineRowCount).toBe(3);
+    expect(pieAgg.filteredRowCount).toBe(2);
+    expect(pieAgg.baselineKpiResult.value).toBe(2250);
+    expect(pieAgg.kpiResult.value).toBe(1500);
+    expect(pieAgg.chartData.find((d) => d.key === 'True')?.value).toBe(1000);
+    expect(pieAgg.chartData.find((d) => d.key === 'False')?.value).toBe(500);
+
+    // Compatible sibling table shows North-only subset per month (Feb drops South $750 -> $500)
+    const tableAgg = computeVisualAggregation(rows, columns, siblingTable, clickFilter, []);
+    expect(tableAgg.baselineRowCount).toBe(3);
+    expect(tableAgg.filteredRowCount).toBe(2);
+    expect(tableAgg.chartData.find((d) => d.key === '2025-01')?.value).toBe(1000);
+    expect(tableAgg.chartData.find((d) => d.key === '2025-02')?.value).toBe(500);
+    expect(tableAgg.chartData.find((d) => d.key === '2025-02')?.baselineValue).toBe(1250);
   });
 });
 
