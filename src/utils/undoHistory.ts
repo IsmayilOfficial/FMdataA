@@ -7,6 +7,7 @@ import {
   DataRow,
   DatasetRelationship,
   MeasureDef,
+  MetricGoalDef,
   ReportDocument,
   ReportPage,
   VisualConfig,
@@ -43,6 +44,7 @@ export interface ReportUndoSnapshot {
   filters: ActiveFilter[];
   columnFormats?: Record<string, ColumnNumberFormat>;
   columnDescriptions?: Record<string, string>;
+  metricGoals?: MetricGoalDef[];
   highlightOnClick?: boolean;
   activePageId: string;
   selectedVisualId: string | null;
@@ -92,6 +94,11 @@ function cloneRelationships(
 ): DatasetRelationship[] | undefined {
   if (!relationships) return undefined;
   return relationships.map((r) => ({ ...r }));
+}
+
+function cloneMetricGoals(goals?: MetricGoalDef[]): MetricGoalDef[] | undefined {
+  if (!goals) return undefined;
+  return goals.map((g) => ({ ...g }));
 }
 
 function cloneFilters(filters: ActiveFilter[]): ActiveFilter[] {
@@ -173,6 +180,7 @@ export function captureUndoSnapshot(
     filters: cloneFilters(report.filters),
     columnFormats: cloneColumnFormats(report.columnFormats),
     columnDescriptions: report.columnDescriptions ? { ...report.columnDescriptions } : undefined,
+    metricGoals: cloneMetricGoals(report.metricGoals),
     highlightOnClick: report.highlightOnClick,
     activePageId: report.activePageId,
     selectedVisualId,
@@ -206,6 +214,7 @@ export function restoreUndoSnapshot(
     columnDescriptions: snapshot.columnDescriptions
       ? { ...snapshot.columnDescriptions }
       : report.columnDescriptions,
+    metricGoals: cloneMetricGoals(snapshot.metricGoals),
     highlightOnClick: snapshot.highlightOnClick,
   };
 }

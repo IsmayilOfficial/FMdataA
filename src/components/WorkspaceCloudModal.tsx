@@ -3,10 +3,13 @@ import {
   Cloud,
   Copy,
   Database,
+  Download,
   FileSpreadsheet,
+  History,
   Link2,
   Loader2,
   LogOut,
+  RotateCcw,
   Save,
   Share2,
   ShieldCheck,
@@ -16,22 +19,28 @@ import {
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { ColumnSchema, DataRow, ReportDocument } from '../types/bi';
+import { exportReportJson } from '../utils/exporters';
 import {
   AuthUser,
   CloudDatasetSummary,
   CloudReportSummary,
+  CloudReportVersionSummary,
   CloudShareLink,
+  WorkspaceStatus,
   createShareLink,
   deleteDatasetFromCloud,
   deleteReportFromCloud,
+  fetchReportVersions,
   fetchSavedDatasets,
   fetchSavedReports,
+  fetchWorkspaceStatus,
   listShareLinks,
   loadDatasetFromCloud,
   loadReportFromCloud,
   loginWithBasicAuth,
   loginWithPassword,
   registerUser,
+  restoreReportVersion,
   revokeShareLink,
   saveDatasetToCloud,
   saveReportToCloud,
@@ -82,6 +91,9 @@ export function WorkspaceCloudModal({
   const [reports, setReports] = useState<CloudReportSummary[]>([]);
   const [datasets, setDatasets] = useState<CloudDatasetSummary[]>([]);
   const [shares, setShares] = useState<CloudShareLink[]>([]);
+  const [workspaceStatus, setWorkspaceStatus] = useState<WorkspaceStatus | null>(null);
+  const [historyReportId, setHistoryReportId] = useState<string | null>(null);
+  const [versions, setVersions] = useState<CloudReportVersionSummary[]>([]);
 
   const [reportTitleDraft, setReportTitleDraft] = useState('');
   const [shareLabelDraft, setShareLabelDraft] = useState('Executive read-only link');
@@ -94,6 +106,8 @@ export function WorkspaceCloudModal({
     if (!isOpen) return;
     setError(null);
     setStatusMsg(null);
+    setHistoryReportId(null);
+    setVersions([]);
     setReportTitleDraft(currentReport.datasetName || 'Executive Dashboard');
   }, [isOpen, currentReport.datasetName]);
 
@@ -101,12 +115,14 @@ export function WorkspaceCloudModal({
     setBusy(true);
     setError(null);
     try {
-      const [rptList, dsList] = await Promise.all([
+      const [rptList, dsList, status] = await Promise.all([
         fetchSavedReports(token),
         fetchSavedDatasets(token),
+        fetchWorkspaceStatus(token).catch(() => null),
       ]);
       setReports(rptList);
       setDatasets(dsList);
+      setWorkspaceStatus(status);
       if (currentReportId && rptList.some((r) => r.id === currentReportId)) {
         const shareList = await listShareLinks(token, currentReportId);
         setShares(shareList);
@@ -115,6 +131,26 @@ export function WorkspaceCloudModal({
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not load cloud workspace.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleHistory = async (reportId: string) => {
+    if (!authToken) return;
+    if (historyReportId === reportId) {
+      setHistoryReportId(null);
+      setVersions([]);
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const list = await fetchReportVersions(authToken, reportId);
+      setHistoryReportId(reportId);
+      setVersions(list);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not load version history.');
     } finally {
       setBusy(false);
     }
@@ -429,6 +465,25 @@ export function WorkspaceCloudModal({
                 </button>
               </div>
 
+              {workspaceStatus && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/60 px-3.5 py-2 text-[11px] text-slate-600 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
+                  <span className="min-w-0 flex-1">
+                    {workspaceStatus.durabilityNote} ({workspaceStatus.versionCount} version snapshot
+                    {workspaceStatus.versionCount === 1 ? '' : 's'})
+                  </span>
+                  {hasData && (
+                    <button
+                      type="button"
+                      onClick={() => exportReportJson(currentReport)}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                    >
+                      <Download className="h-3 w-3" />
+                      Export Backup (.json)
+                    </button>
+                  )}
+                </div>
+              )}
+
               {/* Section tabs */}
               <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-800">
                 <button
@@ -506,70 +561,146 @@ export function WorkspaceCloudModal({
                     </p>
                   ) : (
                     <div className="space-y-2">
-                      {reports.map((rpt) => (
-                        <div
-                          key={rpt.id}
-                          className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 px-3.5 py-2.5 dark:border-slate-800"
-                        >
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-2">
-                              <span className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
-                                {rpt.title}
-                              </span>
-                              {currentReportId === rpt.id && (
-                                <span className="rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold text-blue-700 dark:bg-blue-950/60 dark:text-blue-300">
-                                  Active
-                                </span>
-                              )}
+                      {reports.map((rpt) => {
+                        const isHistoryOpen = historyReportId === rpt.id;
+                        return (
+                          <div
+                            key={rpt.id}
+                            className="rounded-xl border border-slate-200 px-3.5 py-2.5 dark:border-slate-800"
+                          >
+                            <div className="flex items-center justify-between gap-3">
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2">
+                                  <span className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
+                                    {rpt.title}
+                                  </span>
+                                  {currentReportId === rpt.id && (
+                                    <span className="rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold text-blue-700 dark:bg-blue-950/60 dark:text-blue-300">
+                                      Active
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                                  {rpt.pageCount} page{rpt.pageCount === 1 ? '' : 's'} ·{' '}
+                                  {rpt.snapshotCount} snapshot{rpt.snapshotCount === 1 ? '' : 's'} · Updated{' '}
+                                  {new Date(rpt.updatedAt).toLocaleString()}
+                                </p>
+                              </div>
+                              <div className="flex shrink-0 items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => handleToggleHistory(rpt.id)}
+                                  title="View version history"
+                                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium ${
+                                    isHistoryOpen
+                                      ? 'border-blue-300 bg-blue-50 text-blue-700 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-300'
+                                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                                  }`}
+                                >
+                                  <History className="h-3 w-3" />
+                                  History
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={async () => {
+                                    setBusy(true);
+                                    setError(null);
+                                    try {
+                                      const loaded = await loadReportFromCloud(authToken, rpt.id);
+                                      onLoadedCloudReport(rpt.id, loaded.document);
+                                      onClose();
+                                    } catch (err) {
+                                      setError(err instanceof Error ? err.message : 'Load failed.');
+                                    } finally {
+                                      setBusy(false);
+                                    }
+                                  }}
+                                  className="rounded-md bg-slate-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200"
+                                >
+                                  Open
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={async () => {
+                                    setBusy(true);
+                                    try {
+                                      await deleteReportFromCloud(authToken, rpt.id);
+                                      if (currentReportId === rpt.id) onLinkedReportIdChange(null);
+                                      if (historyReportId === rpt.id) {
+                                        setHistoryReportId(null);
+                                        setVersions([]);
+                                      }
+                                      await refreshWorkspace(authToken);
+                                    } finally {
+                                      setBusy(false);
+                                    }
+                                  }}
+                                  aria-label={`Delete report ${rpt.title}`}
+                                  className="rounded-md border border-slate-200 p-1.5 text-slate-500 hover:border-red-200 hover:bg-red-50 hover:text-red-600 dark:border-slate-700 dark:text-slate-400 dark:hover:bg-red-950/50"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
                             </div>
-                            <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                              {rpt.pageCount} page{rpt.pageCount === 1 ? '' : 's'} ·{' '}
-                              {rpt.snapshotCount} snapshot{rpt.snapshotCount === 1 ? '' : 's'} · Updated{' '}
-                              {new Date(rpt.updatedAt).toLocaleString()}
-                            </p>
+
+                            {isHistoryOpen && (
+                              <div className="mt-2.5 border-t border-slate-100 pt-2.5 dark:border-slate-800">
+                                {versions.length === 0 ? (
+                                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                    No prior versions yet. Saving an update to this report automatically snapshots the previous version.
+                                  </p>
+                                ) : (
+                                  <div className="space-y-1.5">
+                                    {versions.map((ver) => (
+                                      <div
+                                        key={ver.id}
+                                        className="flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-2.5 py-1.5 text-[11px] dark:bg-slate-800/60"
+                                      >
+                                        <span className="truncate text-slate-700 dark:text-slate-300">
+                                          <span className="font-semibold">v{ver.versionNumber}</span> · {ver.title} · {new Date(ver.createdAt).toLocaleString()}
+                                        </span>
+                                        <button
+                                          type="button"
+                                          disabled={busy}
+                                          onClick={async () => {
+                                            setBusy(true);
+                                            setError(null);
+                                            try {
+                                              const restored = await restoreReportVersion(
+                                                authToken,
+                                                rpt.id,
+                                                ver.id
+                                              );
+                                              onLoadedCloudReport(rpt.id, restored.document);
+                                              await refreshWorkspace(authToken);
+                                              setStatusMsg(`Restored "${rpt.title}" to version v${ver.versionNumber}.`);
+                                            } catch (err) {
+                                              setError(
+                                                err instanceof Error
+                                                  ? err.message
+                                                  : 'Could not restore version.'
+                                              );
+                                            } finally {
+                                              setBusy(false);
+                                            }
+                                          }}
+                                          className="inline-flex shrink-0 items-center gap-1 rounded border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                                        >
+                                          <RotateCcw className="h-3 w-3" />
+                                          Restore
+                                        </button>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            )}
                           </div>
-                          <div className="flex shrink-0 items-center gap-1.5">
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={async () => {
-                                setBusy(true);
-                                setError(null);
-                                try {
-                                  const loaded = await loadReportFromCloud(authToken, rpt.id);
-                                  onLoadedCloudReport(rpt.id, loaded.document);
-                                  onClose();
-                                } catch (err) {
-                                  setError(err instanceof Error ? err.message : 'Load failed.');
-                                } finally {
-                                  setBusy(false);
-                                }
-                              }}
-                              className="rounded-md bg-slate-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200"
-                            >
-                              Open
-                            </button>
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={async () => {
-                                setBusy(true);
-                                try {
-                                  await deleteReportFromCloud(authToken, rpt.id);
-                                  if (currentReportId === rpt.id) onLinkedReportIdChange(null);
-                                  await refreshWorkspace(authToken);
-                                } finally {
-                                  setBusy(false);
-                                }
-                              }}
-                              aria-label={`Delete report ${rpt.title}`}
-                              className="rounded-md border border-slate-200 p-1.5 text-slate-500 hover:border-red-200 hover:bg-red-50 hover:text-red-600 dark:border-slate-700 dark:text-slate-400 dark:hover:bg-red-950/50"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </div>

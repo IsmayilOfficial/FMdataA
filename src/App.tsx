@@ -1,11 +1,14 @@
 import { AlertCircle, BarChart3, FileSpreadsheet, Lock, Plus, Upload, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AddVisualModal } from './components/AddVisualModal';
+import { AnalystDrawer } from './components/AnalystDrawer';
 import { AskDataBar } from './components/AskDataBar';
+import { DashboardGeneratorModal } from './components/DashboardGeneratorModal';
 import { DataPreviewModal } from './components/DataPreviewModal';
 import { DataTab } from './components/DataTab';
 import { FieldsPanel } from './components/FieldsPanel';
 import { FilterBar } from './components/FilterBar';
+import { GoalsTab } from './components/GoalsTab';
 import { InsightsTab } from './components/InsightsTab';
 import { ModelPageEntry, ModelTab } from './components/ModelTab';
 import { PageTabs } from './components/PageTabs';
@@ -33,6 +36,7 @@ import {
   FilterSnapshotBookmark,
   JoinType,
   MeasureDef,
+  MetricGoalDef,
   ParseProgress,
   RelativeDatePreset,
   ReportDocument,
@@ -143,7 +147,7 @@ export default function App() {
   const [isDark, setIsDark] = useState<boolean>(loadInitialTheme);
   const [colorSchemeId, setColorSchemeId] = useState<GlobalColorSchemeId>(loadInitialColorScheme);
   const [zoomLevel, setZoomLevel] = useState<number>(loadInitialZoomLevel);
-  const [activeTab, setActiveTab] = useState<'report' | 'data' | 'model' | 'insights'>('report');
+  const [activeTab, setActiveTab] = useState<'report' | 'data' | 'model' | 'goals' | 'insights'>('report');
   const [selectedVisualId, setSelectedVisualId] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [importState, setImportState] = useState<{
@@ -181,6 +185,8 @@ export default function App() {
   const [cloudReportId, setCloudReportId] = useState<string | null>(null);
   const [workspaceModalOpen, setWorkspaceModalOpen] = useState(false);
   const [snapshotsDrawerOpen, setSnapshotsDrawerOpen] = useState(false);
+  const [generatorModalOpen, setGeneratorModalOpen] = useState(false);
+  const [analystDrawerOpen, setAnalystDrawerOpen] = useState(false);
   const [sharedView, setSharedView] = useState<{
     token: string;
     title: string;
@@ -211,7 +217,9 @@ export default function App() {
     dataPreviewOpen ||
     trendDrawerOpen ||
     snapshotsDrawerOpen ||
-    workspaceModalOpen;
+    workspaceModalOpen ||
+    generatorModalOpen ||
+    analystDrawerOpen;
   const [workerFilteredRows, setWorkerFilteredRows] = useState<DataRow[] | null>(null);
 
   // Sync dark mode class on <html>
@@ -1012,6 +1020,19 @@ export default function App() {
     updateCleaningPipeline((steps) => [...steps, newStep]);
   };
 
+  const handleApplyCleaningStepsBatch = (drafts: CleaningStepDraft[]) => {
+    if (drafts.length === 0) return;
+    const batchTs = Date.now();
+    const newSteps: CleaningStep[] = drafts.map(
+      (draft, idx) =>
+        ({
+          ...draft,
+          id: `step_${batchTs}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+        }) as CleaningStep
+    );
+    updateCleaningPipeline((steps) => [...steps, ...newSteps]);
+  };
+
   const handleMoveCleaningStep = (stepId: string, direction: 'up' | 'down') => {
     updateCleaningPipeline((steps) => {
       const idx = steps.findIndex((s) => s.id === stepId);
@@ -1593,6 +1614,81 @@ export default function App() {
     }));
     setSelectedVisualId(newVisual.id);
     setAddModalConfig({ open: false });
+  };
+
+  const handleGenerateDashboard = (params: {
+    templateName: string;
+    visuals: VisualConfig[];
+    mode: 'new_page' | 'replace_current';
+  }) => {
+    if (isReadOnly || params.visuals.length === 0) return;
+    recordUndoPoint();
+    if (params.mode === 'new_page') {
+      const newPageId = `page_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      setReport((prev) => ({
+        ...prev,
+        pages: [
+          ...prev.pages,
+          {
+            id: newPageId,
+            name: params.templateName,
+            visuals: params.visuals,
+          },
+        ],
+        activePageId: newPageId,
+      }));
+    } else {
+      setReport((prev) => ({
+        ...prev,
+        pages: prev.pages.map((p) =>
+          p.id === activePage.id ? { ...p, visuals: params.visuals } : p
+        ),
+      }));
+    }
+    setSelectedVisualId(params.visuals[0]?.id ?? null);
+    setActiveTab('report');
+  };
+
+  const handleSaveGoal = (goal: MetricGoalDef) => {
+    if (isReadOnly) return;
+    recordUndoPoint();
+    setReport((prev) => {
+      const existing = prev.metricGoals ?? [];
+      const idx = existing.findIndex((g) => g.id === goal.id);
+      const next =
+        idx >= 0
+          ? existing.map((g, i) => (i === idx ? goal : g))
+          : [...existing, goal];
+      return { ...prev, metricGoals: next };
+    });
+  };
+
+  const handleDeleteGoal = (goalId: string) => {
+    if (isReadOnly) return;
+    recordUndoPoint();
+    setReport((prev) => ({
+      ...prev,
+      metricGoals: (prev.metricGoals ?? []).filter((g) => g.id !== goalId),
+    }));
+  };
+
+  const handlePinGoalAsGauge = (goal: MetricGoalDef) => {
+    if (isReadOnly) return;
+    handleAddVisual({
+      type: 'gauge',
+      title: goal.name,
+      categoryField: goal.dateField ?? activeColumns[0]?.name ?? goal.metricField,
+      valueField: goal.metricField,
+      aggregation: goal.aggregation,
+      dateGranularity: 'month',
+      colorPalette: 'theme',
+      gaugeTarget: goal.targetValue,
+      gaugeMin: 0,
+      gaugeMax: Math.max(goal.targetValue * 1.25, 1),
+      colSpan: 4,
+      height: 260,
+    });
+    setActiveTab('report');
   };
 
   const handleQuickCreateVisual = (type: VisualType) => {
@@ -2629,6 +2725,7 @@ export default function App() {
         onImportCsvExcelClick={() => appendFileInputRef.current?.click()}
         onLoadSampleClick={handleLoadSample}
         onOpenDataPreview={() => setDataPreviewOpen(true)}
+        onOpenDashboardGenerator={hasData && !isReadOnly ? () => setGeneratorModalOpen(true) : undefined}
         onAddVisualClick={() => setAddModalConfig({ open: true })}
         onAutoLayout={handleAutoLayout}
         onUndo={handleUndo}
@@ -2746,6 +2843,7 @@ export default function App() {
             rows={activeRows}
             cleaningSteps={activeCleaningSteps}
             onApplyCleaningStep={handleApplyCleaningStep}
+            onApplyCleaningStepsBatch={handleApplyCleaningStepsBatch}
             onMoveCleaningStep={handleMoveCleaningStep}
             onRemoveCleaningStep={handleRemoveCleaningStep}
             onClearCleaningSteps={handleClearCleaningSteps}
@@ -2770,6 +2868,18 @@ export default function App() {
             onExecuteJoin={handleExecuteJoin}
             onUploadClick={() => dataFileInputRef.current?.click()}
             onLoadSample={handleLoadSample}
+          />
+        ) : activeTab === 'goals' ? (
+          <GoalsTab
+            goals={report.metricGoals ?? []}
+            columns={activeColumns}
+            rows={filteredRowsList}
+            measures={activeMeasures}
+            columnFormats={report.columnFormats}
+            isReadOnly={isReadOnly}
+            onSaveGoal={handleSaveGoal}
+            onDeleteGoal={handleDeleteGoal}
+            onPinGoalAsGauge={handlePinGoalAsGauge}
           />
         ) : activeTab === 'insights' ? (
           <InsightsTab
@@ -2819,6 +2929,7 @@ export default function App() {
                       setAskDataError(null);
                       setAskDataExplanation(null);
                     }}
+                    onOpenAnalyst={() => setAnalystDrawerOpen(true)}
                   />
                 )}
               </>
@@ -3129,6 +3240,30 @@ export default function App() {
           setWorkspaceModalOpen(false);
         }}
         onLinkedReportIdChange={setCloudReportId}
+      />
+
+      <DashboardGeneratorModal
+        open={generatorModalOpen}
+        columns={activeColumns}
+        rows={activeRows}
+        measures={activeMeasures}
+        onClose={() => setGeneratorModalOpen(false)}
+        onGenerate={handleGenerateDashboard}
+      />
+
+      <AnalystDrawer
+        open={analystDrawerOpen}
+        datasetName={activeDatasetName}
+        columns={activeColumns}
+        measures={activeMeasures}
+        filteredRows={filteredRowsList}
+        totalRowCount={activeRows.length}
+        filters={activePageFilters}
+        onClose={() => setAnalystDrawerOpen(false)}
+        onAddVisual={(visual) => {
+          handleAddVisual(visual);
+          setActiveTab('report');
+        }}
       />
     </div>
     </RechartsThemeProvider>

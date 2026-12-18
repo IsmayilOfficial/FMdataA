@@ -1,155 +1,109 @@
-# Mini BI — Brauzer Daxilində İşləyən İnteraktiv Analitika və Dashboard Qurucusu
+# Mini BI 2.0 — Full-Stack Business Intelligence Platform
 
-**Mini BI** — heç bir backend (server) tələb etmədən, bütün məlumatları **tamamilə istifadəçinin brauzerində** emal edən Power BI üslublu yüngül biznes analitikası (BI) veb tətbiqidir. CSV və Excel (`.xlsx`) fayllarınızı yükləyin, məlumatları təmizləyin, interaktiv qrafiklər qurun, çarpaz filtrləmə (cross-filtering) edin və satışlara əsaslanan avtomatik məsləhətlər alın.
+**Mini BI 2.0** is a modern, full-stack business intelligence platform combining fast browser-based analytics (IndexedDB + Web Workers) with an Express + SQLite cloud workspace, read-only report sharing, version history, and server-side AI capabilities powered by Gemini Hydrogen.
+
+Upload CSV or Excel files, inspect and repair data quality automatically, generate executive dashboards from templates, track business goals, and converse with a grounded AI Business Analyst.
 
 ---
 
-## Video və Animasiyalı İcmal
+## Visual Overview
 
-Aşağıdakı animasiyada və video icmalda Mini BI-ın əsas iş axını — dashboard görünüşü, məlumatların təmizlənməsi, qaranlıq temada çarpaz filtrləmə və satış tövsiyələri bölməsi göstərilir:
+![Mini BI Interactive Demo](docs/media/mini-bi-demo.gif)
 
-![Mini BI İnteraktiv Demo Animasiyası](docs/media/mini-bi-demo.gif)
-
-- **Tam video icmal (MP4):** [docs/media/mini-bi-walkthrough.mp4](docs/media/mini-bi-walkthrough.mp4)
+- **Walkthrough video (MP4):** [docs/media/mini-bi-walkthrough.mp4](docs/media/mini-bi-walkthrough.mp4)
 
 <video src="docs/media/mini-bi-walkthrough.mp4" controls width="100%"></video>
 
----
-
-## Əsas Funksiyalar və Şəkillərlə İzah
-
-### 1. İnteraktiv Hesabat və Vizual Qrafiklər (`Report` bölməsi)
-
-![Mini BI Dashboard Ümumi Görünüşü](docs/media/01-dashboard-overview.jpg)
-
-- **7 fərqli vizual növü:**
-  - **KPI kartı** (`Sum`, `Average`, `Count`, `Min`, `Max`)
-  - **Sütun qrafiki** (`Column chart`)
-  - **Üfüqi çubuq qrafiki** (`Bar chart`)
-  - **Xətti qrafik** (`Line chart` + sağ paneldən açılıb-bağlanan **hamarlaşdırılmış trend xətti / Bezier əyrisi**)
-  - **Dairəvi və Donut qrafik** (`Pie / Donut chart`)
-  - **Xülasə cədvəli** (`Table` — cəmlər və faiz payı ilə)
-  - **Slicer (Filtr siyahısı)** — axtarış dəstəkli çoxlu seçim filtri
-- **Tarix iyerarxiyası:** Tarix tipli sütunlar üçün avtomatik olaraq **İl (`Year`)**, **Rüb (`Quarter`)**, **Ay (`Month`)** və **Tam tarix (`Full date`)** qruplaşdırması.
-- **Sürüşdür və ölçüləndir (Drag & Resize):** Hər bir vizualı başlıqdan tutaraq yerini dəyişdirə (reorder), sağ-aşağı küncdən tutaraq 12 sütunlu grid üzərində ölçüsünü böyüdüb-kiçildə, başlığını birbaşa üzərinə klikləyib dəyişdirə bilərsiniz.
-- **Sağ tənzimləmə paneli:** Vizualın növünü, kateqoriya/dəyər sahələrini, hesablama metodunu, sıralamanı, rəng palitrasını və grid ölçüsünü dərhal redaktə edin.
+![Dashboard Overview](docs/media/01-dashboard-overview.jpg)
 
 ---
 
-### 2. Məlumatların Yüklənməsi, Tip Təyini və Təmizlənməsi (`Data` bölməsi)
+## Key Capabilities
 
-![Məlumatların Önizləməsi və Təmizlənməsi](docs/media/02-data-cleaning.jpg)
+### 1. Interactive Report Builder (`Report`)
+- **15 visualization types:** KPI card, Column, Stacked Column, Horizontal Bar, Line (with linear/exponential/polynomial trendlines, IQR outlier exclusion, custom trendline color, slope metadata, forecasting, confidence bands, anomaly detection, and seasonality analysis), Combo (bar + line), Scatter, Pie/Donut, Heatmap (matrix & correlation), Treemap, Waterfall, Funnel, Gauge, Table (with conditional formatting), and Slicer.
+- **Cross-filtering & Highlight on Click:** Click any data point to filter compatible visuals across the page; manage global and per-page filter chips and relative date presets from the Filter Bar.
+- **Drag, resize & auto-layout:** Snap visuals on a 12-column responsive grid with zoom controls and full Undo/Redo support.
 
-- **CSV və Excel (`.xlsx`) dəstəyi:** İstənilən cədvəl faylını yükləyin və ya bir kliklə **"Load sample data"** düyməsi ilə hazır qlobal satış məlumatlarını açın.
-- **Avtomatik tip aşkarlanması:** Sütunlar avtomatik olaraq **Rəqəm (`Number`)**, **Tarix (`Date`)** və ya **Mətn (`Text`)** kimi tanınır və sol **Fields** panelində uyğun ikona ilə göstərilir.
-- **İlk 100 sətirlik önizləmə:** `Data` tabında cədvəli rəqəmlərlə hizalanmış şəkildə rahat yoxlayın.
-- **Clean data (Məlumat təmizləmə) alətləri:**
-  - Sütun adlarını dəyişdirin
-  - Sütunların məlumat tipini (`Text`, `Number`, `Date`) yenidən təyin edin
-  - Lazımsız sütunları silin
-  - Dəyərləri toplu əvəz edin (məsələn: `"U.S."` → `"United States"`)
+### 2. Smart Data Health Center & Cleaning Pipeline (`Data`)
+![Data Cleaning](docs/media/02-data-cleaning.jpg)
+- **Automated Data Health Audit:** Detects missing values, predominantly empty columns, exact duplicate rows, duplicate IDs, leading/trailing whitespace, inconsistent category casing/spacing, wrong column types, invalid dates, unusual timeline gaps, suspicious negatives, and statistical IQR outliers.
+- **Health Score & Preview:** View a 0–100 health score, severity filters (`Critical`, `Warning`, `Info`), and `before → after` previews.
+- **Reversible Individual & Batch Fixes:** Apply safe fixes in a single undo point through the replayable cleaning pipeline; destructive deduplication requires explicit confirmation.
+- **Virtualized Table:** Smooth scrolling for large datasets with inline column renaming, type conversion, find/replace, column splitting, and missing-value imputation.
 
----
+### 3. Intelligent Dashboard Generator (`Templates`)
+- Analyzes dataset schema to detect semantic roles (`date`, `revenue`, `profit`, `cost`, `quantity`, `inventory`, `category`, `product`, `region`, `customer`, `channel`, `orderId`).
+- Ranks **7 business templates**: *Sales Performance*, *Financial Overview*, *Profitability Analysis*, *Inventory Management*, *Customer Analytics*, *Marketing Performance*, and *Business Operations*.
+- Lets you confirm/override field mappings and preview every visual before creating a new page or replacing the active page.
 
-### 3. Çarpaz Filtrləmə (Cross-Filtering) və İşıqlı / Qaranlıq Tema
+### 4. AI Business Analyst 2.0 & Ask Data
+- **Conversational AI Business Analyst:** Slide-over drawer powered by server-side `POST /api/analyst` using the Gemini Interactions API (`gemini-4-hydrogen`, `store: false`, structured JSON schema).
+- **Grounded in verified math:** Sends only aggregated summaries and locally computed fact packs (never raw dataset rows). Separates verified calculations from estimates, notes active filters, detects insufficient data, suggests recommendations and follow-up questions, and validates optional chart suggestions before offering **Add to Dashboard**.
+- **Ask Data Bar & Trend Insights:** Natural-language single-chart builder (`POST /api/ask-data`) and automated trend/seasonality summaries (`POST /api/trend-analysis`).
 
-![Qaranlıq Temada Çarpaz Filtrləmə](docs/media/03-cross-filtering.jpg)
+### 5. Business Metrics & Goals (`Goals`)
+- Define targets for Revenue, Profit, Growth, Budget/Cost, Inventory, Customer, or Custom KPIs.
+- Supports `higher_is_better` and `lower_is_better` directions, reporting periods (`all`, `month`, `quarter`, `year`), status scoring (`Exceeded`, `On Track`, `At Risk`, `Behind`), variance, MoM/YoY comparisons, and one-click **Pin as Gauge**.
 
-- **Bir kliklə bütün səhifəni filtrləyin:** İstənilən çubuq, sütun, dairə dilimi, xətt nöqtəsi, cədvəl sətri və ya slicer elementinə kliklədikdə səhifədəki bütün digər vizuallar dərhal həmin seçimə görə yenilənir. Yenidən kliklədikdə filtr ləğv olunur.
-- **Seçim vurğulanması:** Seçilmiş elementlər parlaq qalır, digər elementlər isə solğunlaşdırılır (`dimmed`). Kursoru üzərinə gətirdikdə dəqiq rəqəmləri göstərən tooltip açılır.
-- **Aktiv filtr çipləri:** Yuxarı paneldə aktiv filtrlər ayrıca düymələr şəklində görünür və istənilən filtri tək-tək və ya **"Clear all"** ilə hamısını birdən silmək olur.
-- **İşıqlı və Qaranlıq tema:** Yuxarı sağdakı tema düyməsi ilə rahat keçid edin.
+### 6. Data Modeling (`Model`) & Automated Insights (`Insights`)
+![Cross Filtering Dark Theme](docs/media/03-cross-filtering.jpg)
+![Sales Insights](docs/media/04-sales-insights.jpg)
+- Multi-dataset relationships, inner/left/append joins, calculated columns, and custom measures.
+- Bilingual local analytical insights (`English` / `Azərbaycanca`) with one-click chart creation.
 
----
-
-### 4. Satışlara Görə Avtomatik Məsləhətlər (`Insights` bölməsi)
-
-![Satışlara Görə Məsləhətlər Paneli](docs/media/04-sales-insights.jpg)
-
-- **Brauzer içi analitika mühərriki:** Yüklənmiş və ya aktiv filtrlərdən keçirilmiş satış məlumatlarını yerli olaraq təhlil edir (xarici server və ya API istifadə olunmur).
-- **Konkret tövsiyələr:**
-  - **Əsas lider və zəif seqmentlər:** Hansı kateqoriya və ya regionun gəlirdə lider olduğunu, hansının geridə qaldığını göstərir.
-  - **Asılılıq riski:** Satışların ≥45%-i tək seqmentdən gələrsə şaxələndirmə xəbərdarlığı verir.
-  - **Mənfəət marjası fərqi:** Satış və mənfəət sütunları mövcuddursa, ən yüksək və ən aşağı marjalı qrupları müqayisə edir.
-  - **Dövr üzrə dinamika:** Tarix sütununa əsasən son dövrlərdəki artım və ya eniş faizini hesablayıb addım təklif edir.
-  - **Orta çek potensialı:** Yüksək həcmli sifarişlərlə orta sifariş məbləği arasındakı fərqə görə upsell/paket təklifləri verir.
-- **Bir kliklə qrafik əlavə et:** İstənilən məsləhət kartının yanındakı düymə ilə tövsiyə olunan qrafiki birbaşa hesabata əlavə edə bilərsiniz.
-- **Dil seçimi:** `Azərbaycanca` və `English` arasında ani keçid.
-
----
-
-### 5. Çoxsəhifəli Hesabatlar, Saxlama və İxrac
-
-- **Səhifə tabları:** Aşağı paneldən **"Add page"** düyməsi ilə yeni səhifələr əlavə edin, səhifə adına iki dəfə klikləyib adını dəyişin və ya silin.
-- **Avtomatik yaddaş (`localStorage`):** Bütün məlumatlar, səhifələr, vizuallar və aktiv filtrlər avtomatik olaraq brauzerdə yadda saxlanılır.
-- **JSON İxrac / İdxal:** Bütün hesabatı `.json` faylı kimi yükləyin və istənilən vaxt yenidən açın.
-- **PNG və PDF İxrac:** Aktiv hesabat səhifəsini yüksək keyfiyyətli **PNG** şəkli və ya **PDF** sənədi kimi yükləyin.
+### 7. Cloud Workspace, Version History, Sharing & Exports
+- **SQLite Workspace (`node:sqlite`, WAL mode):** User authentication (`scrypt` salted password hashing + SHA-256 hashed Bearer tokens held in memory), CRUD for datasets and reports, and strict per-user ownership isolation.
+- **Automatic Report Version History:** Updating a saved cloud report automatically snapshots the previous version (up to 20 versions per report) with one-click restore via `History`.
+- **Storage Durability & Backup:** Displays live SQLite status and provides full `.json` backup export/import.
+- **Read-only Share Links:** Expiration and revocation support (`?share=<token>`).
+- **Exports:** CSV, XLSX, PNG, PDF, PPTX, and JSON.
 
 ---
 
-## Addım-Addım İstifadə Qaydası
+## Environment Configuration
 
-1. **Məlumat yükləyin:** Yuxarı paneldə **Upload file** düyməsini sıxıb `.csv` və ya `.xlsx` faylı seçin (yaxud test etmək üçün **Load sample data** klikləyin).
-2. **Məlumatı yoxlayın və təmizləyin:** **Data** tabına keçib sütun tiplərini yoxlayın, lazım gəldikdə adları dəyişdirin və ya səhv dəyərləri əvəz edin.
-3. **Vizuallar qurun:** **Report** tabında **+ Add visual** düyməsini sıxın (və ya sol **Fields** panelində bir sahənin üzərinə klikləyin), vizual növünü, kateqoriyanı, dəyər sahəsini və hesablamanı seçin.
-4. **İnteraktiv analiz edin:** Qrafiklərdəki elementlərə klikləyərək çarpaz filtrləmə tətbiq edin.
-5. **Məsləhətlərə baxın:** **Insights** tabına keçərək satışlarınıza uyğun avtomatik tövsiyələri oxuyun və lazım olan qrafikləri hesabata əlavə edin.
-6. **Yadda saxlayın və paylaşın:** **Export** menyusundan səhifəni **PNG/PDF** kimi və ya bütün hesabatı **JSON** faylı kimi endirin.
+Copy `.env.example` to `.env` (never commit secrets):
+
+- `GEMINI_API_KEY`: Server-side API key used for `/api/analyst`, `/api/ask-data`, and `/api/trend-analysis`.
+- `APP_URL`: Public host URL for links and callbacks.
+- `MINI_BI_DB_PATH` *(optional)*: Path to the SQLite database file (defaults to `./data/mini-bi.sqlite`).
 
 ---
 
-## Quraşdırma və Yerli Mühitdə İşə Salma
-
-Layihəni kompüterinizdə işə salmaq üçün Node.js (v18+) quraşdırılmış olmalıdır:
+## Running & Testing
 
 ```bash
-# 1. Asılılıqları quraşdırın
+# Install dependencies
 npm install
 
-# 2. İnkişaf serverini (port 3000) işə salın
+# Start full-stack dev server on port 3000 (Express + Vite middleware)
 npm run dev
 
-# 3. İstehsal (production) build hazırlayın
+# Run unit & integration test suite
+npm test -- --run
+
+# Production build & start
 npm run build
+npm start
 ```
 
 ---
 
-## Texnologiya Stack-i və Layihə Strukturu
+## API Endpoints
 
-- **Frontend:** React 19, TypeScript, Vite, Tailwind CSS v4
-- **Qrafiklər:** Recharts
-- **Fayl oxuma (CSV / Excel):** PapaParse, SheetJS (`xlsx`)
-- **İxrac (PNG / PDF):** `html-to-image`, `jsPDF`
-- **İkonlar:** Lucide React
+- **Auth:** `POST /api/auth/register`, `POST /api/auth/login`, `GET /api/auth/me`, `POST /api/auth/logout`
+- **Datasets:** `GET /api/datasets`, `POST /api/datasets`, `GET /api/datasets/:id`, `DELETE /api/datasets/:id`
+- **Reports & Versions:** `GET /api/reports`, `POST /api/reports`, `GET /api/reports/:id`, `DELETE /api/reports/:id`, `GET /api/reports/:id/versions`, `POST /api/reports/:id/versions/:versionId/restore`
+- **Workspace Status:** `GET /api/workspace/status`
+- **Sharing:** `GET /api/reports/:id/shares`, `POST /api/reports/:id/share`, `DELETE /api/shares/:token`, `GET /api/shared/:token`
+- **AI (Server-Side Only):** `POST /api/analyst`, `POST /api/ask-data`, `POST /api/trend-analysis`
 
-```text
-├── docs/
-│   └── media/                  # README üçün ekran görüntüləri, GIF və MP4 video
-├── src/
-│   ├── components/
-│   │   ├── AddVisualModal.tsx  # Yeni vizual əlavə etmə pəncərəsi
-│   │   ├── DataTab.tsx         # 100 sətirlik önizləmə və məlumat təmizləmə alətləri
-│   │   ├── FieldIcon.tsx       # Rəqəm, tarix və mətn sahə ikonları
-│   │   ├── FieldsPanel.tsx     # Sol paneldə sahələrin siyahısı
-│   │   ├── FilterBar.tsx       # Aktiv çarpaz filtr çipləri və "Clear all"
-│   │   ├── InsightsTab.tsx     # Satışlara görə məsləhətlər və təhlil paneli
-│   │   ├── PageTabs.tsx        # Çoxsəhifəli hesabat tabları
-│   │   ├── SettingsPanel.tsx   # Sağ vizual tənzimləmə paneli
-│   │   ├── TopToolbar.tsx      # Üst idarəetmə paneli
-│   │   └── VisualCard.tsx      # Bütün Recharts vizualları, drag & resize
-│   ├── types/
-│   │   └── bi.ts               # Əsas TypeScript tipləri
-│   ├── utils/
-│   │   ├── aggregator.ts       # Qruplaşdırma, tarix iyerarxiyası və filtrləmə
-│   │   ├── dataParser.ts       # CSV / XLSX oxuma və avtomatik tip təyini
-│   │   ├── exporters.ts        # PNG, PDF və JSON ixrac/idxal funksiyaları
-│   │   ├── palettes.ts         # Qrafik rəng palitraları
-│   │   ├── salesInsights.ts    # Brauzer içi satış məsləhəti mühərriki
-│   │   └── sampleData.ts       # Hazır nümunə satış məlumatları
-│   ├── App.tsx                 # Əsas tətbiq və localStorage idarəetməsi
-│   └── index.css               # Tailwind v4 konfiqurasiyası və tema stilləri
-├── index.html
-├── package.json
-└── README.md
-```
+---
+
+## Architecture
+
+- **Frontend:** React 19, TypeScript, Vite, Tailwind CSS v4, Recharts, Lucide React
+- **Backend:** Express.js (`server.ts`), SQLite (`node:sqlite`), `@google/genai` (Gemini Hydrogen via Interactions API)
+- **Data Processing & Persistence:** IndexedDB (`idb`), Web Workers, PapaParse, SheetJS (`xlsx`), ExcelJS, jsPDF, PptxGenJS, `html-to-image`
+- **Testing:** Vitest

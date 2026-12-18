@@ -38,6 +38,26 @@ export interface CloudShareLink {
   createdAt: string;
 }
 
+export interface CloudReportVersionSummary {
+  id: string;
+  reportId: string;
+  versionNumber: number;
+  title: string;
+  pageCount: number;
+  snapshotCount: number;
+  createdAt: string;
+}
+
+export interface WorkspaceStatus {
+  engine: 'sqlite';
+  persistentPath: boolean;
+  journalMode: string;
+  reportCount: number;
+  datasetCount: number;
+  versionCount: number;
+  durabilityNote: string;
+}
+
 function authHeaders(token: string | null): Record<string, string> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (token) {
@@ -166,6 +186,48 @@ export async function deleteReportFromCloud(token: string, reportId: string): Pr
     headers: authHeaders(token),
   });
   await readJsonOrThrow<{ ok: boolean }>(res, 'Could not delete report');
+}
+
+export async function fetchReportVersions(
+  token: string,
+  reportId: string
+): Promise<CloudReportVersionSummary[]> {
+  const res = await fetch(`/api/reports/${encodeURIComponent(reportId)}/versions`, {
+    headers: authHeaders(token),
+  });
+  const data = await readJsonOrThrow<{ versions: CloudReportVersionSummary[] }>(
+    res,
+    'Could not load report version history'
+  );
+  return data.versions;
+}
+
+export async function restoreReportVersion(
+  token: string,
+  reportId: string,
+  versionId: string
+): Promise<{ summary: CloudReportSummary; document: ReportDocument }> {
+  const res = await fetch(
+    `/api/reports/${encodeURIComponent(reportId)}/versions/${encodeURIComponent(versionId)}/restore`,
+    {
+      method: 'POST',
+      headers: authHeaders(token),
+    }
+  );
+  const data = await readJsonOrThrow<{
+    report: CloudReportSummary & { document: Partial<ReportDocument> };
+  }>(res, 'Could not restore report version');
+  return {
+    summary: data.report,
+    document: normalizeReportDocument(data.report.document),
+  };
+}
+
+export async function fetchWorkspaceStatus(token: string): Promise<WorkspaceStatus> {
+  const res = await fetch('/api/workspace/status', {
+    headers: authHeaders(token),
+  });
+  return readJsonOrThrow<WorkspaceStatus>(res, 'Could not fetch workspace status');
 }
 
 export async function fetchSavedDatasets(token: string): Promise<CloudDatasetSummary[]> {

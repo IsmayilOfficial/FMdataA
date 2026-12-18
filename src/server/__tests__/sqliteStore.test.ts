@@ -147,4 +147,71 @@ describe('MiniBISqliteStore', () => {
     expect(store.revokeShareLink(alice.id, share!.token)).toBe(true);
     expect(store.getSharedReportByToken(share!.token)).toBeNull();
   });
+
+  it('snapshots report versions on update, restores safely, enforces ownership, and reports storage status', () => {
+    const alice = store.createUser({
+      email: 'alice@example.com',
+      password: 'Password123!',
+    }).user;
+    const bob = store.createUser({
+      email: 'bob@example.com',
+      password: 'Password123!',
+    }).user;
+
+    const initial = store.saveReport(alice.id, {
+      title: 'Q1 Report',
+      document: {
+        version: 1,
+        datasetName: 'Q1 Sales',
+        columns: [],
+        rows: [],
+        pages: [{ id: 'p1', name: 'Page 1', visuals: [] }],
+        activePageId: 'p1',
+        filters: [],
+      },
+    });
+
+    expect(store.listReportVersions(alice.id, initial.id)).toEqual([]);
+
+    store.saveReport(alice.id, {
+      id: initial.id,
+      title: 'Q1 Report v2',
+      document: {
+        version: 1,
+        datasetName: 'Q1 Sales Revised',
+        columns: [],
+        rows: [],
+        pages: [
+          { id: 'p1', name: 'Page 1', visuals: [] },
+          { id: 'p2', name: 'Page 2', visuals: [] },
+        ],
+        activePageId: 'p1',
+        filters: [],
+      },
+    });
+
+    const versions = store.listReportVersions(alice.id, initial.id);
+    expect(versions).toHaveLength(1);
+    expect(versions![0].versionNumber).toBe(1);
+    expect(versions![0].title).toBe('Q1 Report');
+    expect(versions![0].pageCount).toBe(1);
+
+    // Ownership isolation
+    expect(store.listReportVersions(bob.id, initial.id)).toBeNull();
+    expect(store.restoreReportVersion(bob.id, initial.id, versions![0].id)).toBeNull();
+
+    // Restore original version
+    const restored = store.restoreReportVersion(alice.id, initial.id, versions![0].id);
+    expect(restored).not.toBeNull();
+    expect(restored!.title).toBe('Q1 Report');
+    expect(restored!.pageCount).toBe(1);
+    // Restore also snapshots the displaced v2 state
+    expect(store.listReportVersions(alice.id, initial.id)).toHaveLength(2);
+
+    const status = store.getStorageStatus(alice.id);
+    expect(status.engine).toBe('sqlite');
+    expect(status.persistentPath).toBe(false);
+    expect(status.reportCount).toBe(1);
+    expect(status.versionCount).toBe(2);
+  });
 });

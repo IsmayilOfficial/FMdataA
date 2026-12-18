@@ -22,6 +22,7 @@ import {
   Presentation,
   Redo2,
   Sun,
+  Target,
   Undo2,
   Upload,
   ZoomIn,
@@ -38,8 +39,8 @@ export const MAX_ZOOM_LEVEL = 125;
 export const ZOOM_STEP = 5;
 
 interface TopToolbarProps {
-  activeTab: 'report' | 'data' | 'model' | 'insights';
-  onTabChange: (tab: 'report' | 'data' | 'model' | 'insights') => void;
+  activeTab: 'report' | 'data' | 'model' | 'goals' | 'insights';
+  onTabChange: (tab: 'report' | 'data' | 'model' | 'goals' | 'insights') => void;
   hasData: boolean;
   hasVisuals?: boolean;
   hasFilteredRows: boolean;
@@ -57,6 +58,7 @@ interface TopToolbarProps {
   onImportCsvExcelClick: () => void;
   onLoadSampleClick: () => void;
   onOpenDataPreview: () => void;
+  onOpenDashboardGenerator?: () => void;
   onAddVisualClick: () => void;
   onAutoLayout?: () => void;
   onUndo?: () => void;
@@ -91,6 +93,7 @@ export function TopToolbar({
   onImportCsvExcelClick,
   onLoadSampleClick,
   onOpenDataPreview,
+  onOpenDashboardGenerator,
   onAddVisualClick,
   onAutoLayout,
   onUndo,
@@ -203,6 +206,20 @@ export function TopToolbar({
               </button>
             </>
           )}
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'goals'}
+            onClick={() => onTabChange('goals')}
+            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
+              activeTab === 'goals'
+                ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-700 dark:text-slate-100'
+                : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+            }`}
+          >
+            <Target className="h-3.5 w-3.5" />
+            Goals
+          </button>
           <button
             type="button"
             role="tab"
@@ -392,6 +409,17 @@ export function TopToolbar({
                   {zoomLevel}%
                 </button>
               </div>
+            )}
+            {!isReadOnly && onOpenDashboardGenerator && (
+              <button
+                type="button"
+                onClick={onOpenDashboardGenerator}
+                title="Generate a complete dashboard from a business template"
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-medium whitespace-nowrap text-blue-700 transition-colors hover:bg-blue-100 dark:border-blue-900/70 dark:bg-blue-950/50 dark:text-blue-300 dark:hover:bg-blue-900/60"
+              >
+                <LayoutDashboard className="h-3.5 w-3.5" />
+                Templates
+              </button>
             )}
             {!isReadOnly && (
               <button

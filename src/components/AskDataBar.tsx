@@ -1,4 +1,4 @@
-import { Loader2, Sparkles, X } from 'lucide-react';
+import { Loader2, MessageSquare, Sparkles, X } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { ColumnSchema, isNumericColumnType } from '../types/bi';
 
@@ -9,6 +9,7 @@ interface AskDataBarProps {
   lastExplanation: string | null;
   onSubmitQuestion: (question: string) => void;
   onDismissFeedback: () => void;
+  onOpenAnalyst?: () => void;
 }
 
 export function AskDataBar({
@@ -18,6 +19,7 @@ export function AskDataBar({
   lastExplanation,
   onSubmitQuestion,
   onDismissFeedback,
+  onOpenAnalyst,
 }: AskDataBarProps) {
   const [question, setQuestion] = useState('');
 
@@ -96,6 +98,17 @@ export function AskDataBar({
             <span>Ask data</span>
           )}
         </button>
+
+        {onOpenAnalyst && (
+          <button
+            type="button"
+            onClick={onOpenAnalyst}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-medium text-blue-700 transition-colors hover:bg-blue-100 dark:border-blue-900/60 dark:bg-blue-950/50 dark:text-blue-300 dark:hover:bg-blue-900/60"
+          >
+            <MessageSquare className="h-3.5 w-3.5" />
+            <span>AI Analyst</span>
+          </button>
+        )}
 
         {suggestions.length > 0 && (
           <div className="hidden items-center gap-1.5 xl:flex">

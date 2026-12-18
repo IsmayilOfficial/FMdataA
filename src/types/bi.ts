@@ -337,6 +337,36 @@ export interface ColumnNumberFormat {
   compact?: boolean;
 }
 
+export type MetricGoalCategory =
+  | 'revenue'
+  | 'profit'
+  | 'growth'
+  | 'budget'
+  | 'inventory'
+  | 'customer'
+  | 'custom';
+
+export type MetricGoalDirection = 'higher_is_better' | 'lower_is_better';
+
+export type MetricGoalPeriod = 'all' | 'month' | 'quarter' | 'year';
+
+export interface MetricGoalDef {
+  id: string;
+  name: string;
+  category: MetricGoalCategory;
+  metricField: string;
+  aggregation: AggregationType;
+  targetValue: number;
+  direction: MetricGoalDirection;
+  period: MetricGoalPeriod;
+  dateField?: string;
+  unit?: 'currency' | 'percentage' | 'number';
+  prefix?: string;
+  suffix?: string;
+  description?: string;
+  createdAt: string;
+}
+
 export interface ReportDocument {
   version: number;
   datasetName: string;
@@ -354,6 +384,7 @@ export interface ReportDocument {
   snapshots?: FilterSnapshotBookmark[];
   columnFormats?: Record<string, ColumnNumberFormat>;
   columnDescriptions?: Record<string, string>;
+  metricGoals?: MetricGoalDef[];
   highlightOnClick?: boolean;
 }
 

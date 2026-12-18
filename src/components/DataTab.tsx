@@ -7,6 +7,7 @@ import {
   Eraser,
   ListChecks,
   Replace,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Trash2,
@@ -22,8 +23,10 @@ import {
   MissingFillStrategy,
   isNumericColumnType,
 } from '../types/bi';
+import { analyzeDataHealth } from '../utils/dataHealth';
 import { describeCleaningStep } from '../utils/dataModeling';
 import { computeVirtualWindow } from '../utils/virtualizer';
+import { DataHealthPanel } from './DataHealthPanel';
 import { FieldIcon } from './FieldIcon';
 
 type CleaningStepDraft =
@@ -59,6 +62,7 @@ interface DataTabProps {
   rows: DataRow[];
   cleaningSteps: CleaningStep[];
   onApplyCleaningStep: (step: CleaningStepDraft) => void;
+  onApplyCleaningStepsBatch?: (steps: CleaningStepDraft[]) => void;
   onMoveCleaningStep: (stepId: string, direction: 'up' | 'down') => void;
   onRemoveCleaningStep: (stepId: string) => void;
   onClearCleaningSteps: () => void;
@@ -83,6 +87,7 @@ export function DataTab({
   rows,
   cleaningSteps,
   onApplyCleaningStep,
+  onApplyCleaningStepsBatch,
   onMoveCleaningStep,
   onRemoveCleaningStep,
   onClearCleaningSteps,
@@ -93,6 +98,7 @@ export function DataTab({
   onUploadClick,
   onLoadSample,
 }: DataTabProps) {
+  const [dataView, setDataView] = useState<'grid' | 'health'>('grid');
   const [showCleanPanel, setShowCleanPanel] = useState(true);
   const [editingColId, setEditingColId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState('');
@@ -158,6 +164,11 @@ export function DataTab({
   const visibleRows = useMemo(
     () => rows.slice(virtualWindow.startIndex, virtualWindow.endIndex),
     [rows, virtualWindow.startIndex, virtualWindow.endIndex]
+  );
+
+  const healthSummary = useMemo(
+    () => analyzeDataHealth(columns, rows),
+    [columns, rows]
   );
 
   const selectedReplaceColumn = useMemo(() => {
@@ -280,21 +291,75 @@ export function DataTab({
               ` · ${cleaningSteps.length} cleaning ${cleaningSteps.length === 1 ? 'step' : 'steps'}`}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => setShowCleanPanel((prev) => !prev)}
-          aria-expanded={showCleanPanel}
-          className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
-            showCleanPanel
-              ? 'border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-900 dark:bg-blue-950/60 dark:text-blue-300'
-              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
-          }`}
-        >
-          <SlidersHorizontal className="h-3.5 w-3.5" />
-          Clean data
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex items-center gap-0.5 rounded-lg bg-slate-100 p-0.5 dark:bg-slate-800">
+            <button
+              type="button"
+              onClick={() => setDataView('grid')}
+              className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                dataView === 'grid'
+                  ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-700 dark:text-slate-100'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+              }`}
+            >
+              Preview & Clean
+            </button>
+            <button
+              type="button"
+              onClick={() => setDataView('health')}
+              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                dataView === 'health'
+                  ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-700 dark:text-slate-100'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+              }`}
+            >
+              <ShieldCheck className="h-3.5 w-3.5" />
+              <span>Data Health</span>
+              {healthSummary.issues.length > 0 && (
+                <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-amber-800 dark:bg-amber-950/70 dark:text-amber-300">
+                  {healthSummary.issues.length}
+                </span>
+              )}
+            </button>
+          </div>
+          {dataView === 'grid' && (
+            <button
+              type="button"
+              onClick={() => setShowCleanPanel((prev) => !prev)}
+              aria-expanded={showCleanPanel}
+              className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
+                showCleanPanel
+                  ? 'border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-900 dark:bg-blue-950/60 dark:text-blue-300'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
+              }`}
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              Clean data
+            </button>
+          )}
+        </div>
       </div>
 
+      {dataView === 'health' ? (
+        <DataHealthPanel
+          columns={columns}
+          rows={rows}
+          onApplySingleFix={(steps) => {
+            if (onApplyCleaningStepsBatch) {
+              onApplyCleaningStepsBatch(steps);
+            } else {
+              steps.forEach((s) => onApplyCleaningStep(s));
+            }
+          }}
+          onApplyBatchFixes={(steps) => {
+            if (onApplyCleaningStepsBatch) {
+              onApplyCleaningStepsBatch(steps);
+            } else {
+              steps.forEach((s) => onApplyCleaningStep(s));
+            }
+          }}
+        />
+      ) : (
       <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
         {/* Virtualized data grid */}
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden p-4">
@@ -887,6 +952,7 @@ export function DataTab({
           </aside>
         )}
       </div>
+      )}
     </div>
   );
 }

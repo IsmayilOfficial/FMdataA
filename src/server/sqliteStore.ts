@@ -59,7 +59,28 @@ export interface SharedReportPayload {
   document: Record<string, unknown>;
 }
 
+export interface ReportVersionSummary {
+  id: string;
+  reportId: string;
+  versionNumber: number;
+  title: string;
+  pageCount: number;
+  snapshotCount: number;
+  createdAt: string;
+}
+
+export interface WorkspaceStorageStatus {
+  engine: 'sqlite';
+  persistentPath: boolean;
+  journalMode: string;
+  reportCount: number;
+  datasetCount: number;
+  versionCount: number;
+  durabilityNote: string;
+}
+
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_REPORT_VERSIONS = 20;
 
 export function hashPassword(password: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -96,6 +117,7 @@ export function isValidEmail(email: string): boolean {
 
 export class MiniBISqliteStore {
   private readonly db: DatabaseSync;
+  private readonly isPersistentPath: boolean;
 
   constructor(dbPath?: string) {
     const targetPath =
@@ -108,8 +130,10 @@ export class MiniBISqliteStore {
       fs.mkdirSync(path.dirname(resolved), { recursive: true });
       this.db = new DatabaseSync(resolved);
       this.db.exec('PRAGMA journal_mode = WAL;');
+      this.isPersistentPath = true;
     } else {
       this.db = new DatabaseSync(':memory:');
+      this.isPersistentPath = false;
     }
 
     this.db.exec('PRAGMA foreign_keys = ON;');
@@ -172,6 +196,19 @@ export class MiniBISqliteStore {
       );
 
       CREATE INDEX IF NOT EXISTS idx_share_links_report_id ON share_links(report_id);
+
+      CREATE TABLE IF NOT EXISTS report_versions (
+        id TEXT PRIMARY KEY,
+        report_id TEXT NOT NULL REFERENCES reports(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        title TEXT NOT NULL,
+        document_json TEXT NOT NULL,
+        version_number INTEGER NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_report_versions_report_id
+        ON report_versions(report_id, version_number DESC);
     `);
   }
 
@@ -478,9 +515,20 @@ export class MiniBISqliteStore {
 
     if (params.id) {
       const existing = this.db
-        .prepare('SELECT id, created_at FROM reports WHERE id = ? AND user_id = ?')
-        .get(params.id, userId) as { id: string; created_at: string } | undefined;
+        .prepare(
+          'SELECT id, title, document_json, created_at, updated_at FROM reports WHERE id = ? AND user_id = ?'
+        )
+        .get(params.id, userId) as
+        | {
+            id: string;
+            title: string;
+            document_json: string;
+            created_at: string;
+            updated_at: string;
+          }
+        | undefined;
       if (existing) {
+        this.snapshotReportVersion(userId, existing.id, existing.title, existing.document_json);
         this.db
           .prepare(
             `UPDATE reports
@@ -604,6 +652,174 @@ export class MiniBISqliteStore {
       .prepare('DELETE FROM reports WHERE id = ? AND user_id = ?')
       .run(reportId, userId);
     return res.changes > 0;
+  }
+
+  private snapshotReportVersion(
+    userId: string,
+    reportId: string,
+    title: string,
+    documentJson: string
+  ): void {
+    const maxRow = this.db
+      .prepare(
+        'SELECT COALESCE(MAX(version_number), 0) AS max_ver FROM report_versions WHERE report_id = ? AND user_id = ?'
+      )
+      .get(reportId, userId) as { max_ver: number } | undefined;
+    const nextVersion = (maxRow?.max_ver ?? 0) + 1;
+    const versionId = `ver_${crypto.randomUUID()}`;
+    const createdAt = new Date().toISOString();
+
+    this.db
+      .prepare(
+        `INSERT INTO report_versions (id, report_id, user_id, title, document_json, version_number, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(versionId, reportId, userId, title, documentJson, nextVersion, createdAt);
+
+    // Keep only the latest MAX_REPORT_VERSIONS versions per report
+    this.db
+      .prepare(
+        `DELETE FROM report_versions
+         WHERE report_id = ? AND user_id = ? AND id NOT IN (
+           SELECT id FROM report_versions
+           WHERE report_id = ? AND user_id = ?
+           ORDER BY version_number DESC
+           LIMIT ?
+         )`
+      )
+      .run(reportId, userId, reportId, userId, MAX_REPORT_VERSIONS);
+  }
+
+  listReportVersions(userId: string, reportId: string): ReportVersionSummary[] | null {
+    const owned = this.db
+      .prepare('SELECT id FROM reports WHERE id = ? AND user_id = ?')
+      .get(reportId, userId) as { id: string } | undefined;
+    if (!owned) return null;
+
+    const rows = this.db
+      .prepare(
+        `SELECT id, report_id, version_number, title, document_json, created_at
+         FROM report_versions
+         WHERE report_id = ? AND user_id = ?
+         ORDER BY version_number DESC`
+      )
+      .all(reportId, userId) as Array<{
+      id: string;
+      report_id: string;
+      version_number: number;
+      title: string;
+      document_json: string;
+      created_at: string;
+    }>;
+
+    return rows.map((r) => {
+      let pageCount = 1;
+      let snapshotCount = 0;
+      try {
+        const doc = JSON.parse(r.document_json) as Record<string, unknown>;
+        if (Array.isArray(doc.pages)) pageCount = doc.pages.length;
+        if (Array.isArray(doc.snapshots)) snapshotCount = doc.snapshots.length;
+      } catch {
+        // Ignore parse issues
+      }
+      return {
+        id: r.id,
+        reportId: r.report_id,
+        versionNumber: r.version_number,
+        title: r.title,
+        pageCount,
+        snapshotCount,
+        createdAt: r.created_at,
+      };
+    });
+  }
+
+  restoreReportVersion(
+    userId: string,
+    reportId: string,
+    versionId: string
+  ): SavedReportRecord | null {
+    const current = this.db
+      .prepare(
+        'SELECT id, title, dataset_id, document_json, created_at FROM reports WHERE id = ? AND user_id = ?'
+      )
+      .get(reportId, userId) as
+      | {
+          id: string;
+          title: string;
+          dataset_id: string | null;
+          document_json: string;
+          created_at: string;
+        }
+      | undefined;
+    if (!current) return null;
+
+    const version = this.db
+      .prepare(
+        `SELECT id, title, document_json
+         FROM report_versions
+         WHERE id = ? AND report_id = ? AND user_id = ?`
+      )
+      .get(versionId, reportId, userId) as
+      | { id: string; title: string; document_json: string }
+      | undefined;
+    if (!version) return null;
+
+    this.snapshotReportVersion(userId, current.id, current.title, current.document_json);
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `UPDATE reports
+         SET title = ?, document_json = ?, updated_at = ?
+         WHERE id = ? AND user_id = ?`
+      )
+      .run(version.title, version.document_json, now, reportId, userId);
+
+    return this.getReport(userId, reportId);
+  }
+
+  getStorageStatus(userId?: string): WorkspaceStorageStatus {
+    const journalRow = this.db.prepare('PRAGMA journal_mode;').get() as
+      | { journal_mode?: string }
+      | undefined;
+    const journalMode = journalRow?.journal_mode ?? 'unknown';
+
+    let reportCount = 0;
+    let datasetCount = 0;
+    let versionCount = 0;
+
+    if (userId) {
+      reportCount =
+        (
+          this.db
+            .prepare('SELECT COUNT(*) AS cnt FROM reports WHERE user_id = ?')
+            .get(userId) as { cnt: number } | undefined
+        )?.cnt ?? 0;
+      datasetCount =
+        (
+          this.db
+            .prepare('SELECT COUNT(*) AS cnt FROM datasets WHERE user_id = ?')
+            .get(userId) as { cnt: number } | undefined
+        )?.cnt ?? 0;
+      versionCount =
+        (
+          this.db
+            .prepare('SELECT COUNT(*) AS cnt FROM report_versions WHERE user_id = ?')
+            .get(userId) as { cnt: number } | undefined
+        )?.cnt ?? 0;
+    }
+
+    return {
+      engine: 'sqlite',
+      persistentPath: this.isPersistentPath,
+      journalMode,
+      reportCount,
+      datasetCount,
+      versionCount,
+      durabilityNote: this.isPersistentPath
+        ? 'Cloud workspace uses SQLite (WAL mode). Export a JSON backup regularly if running on ephemeral container storage.'
+        : 'Running with an in-memory SQLite database. Data will reset on server restart.',
+    };
   }
 
   // Shareable read-only links

@@ -384,6 +384,37 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  app.get('/api/reports/:id/versions', workspaceRateLimit, requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const reportId = String(req.params.id ?? '');
+    const versions = store.listReportVersions(req.authUser!.id, reportId);
+    if (versions === null) {
+      res.status(404).json({ error: 'Report not found.' });
+      return;
+    }
+    res.json({ versions });
+  });
+
+  app.post(
+    '/api/reports/:id/versions/:versionId/restore',
+    smallJson,
+    workspaceRateLimit,
+    requireAuth,
+    (req: AuthenticatedRequest, res: Response) => {
+      const reportId = String(req.params.id ?? '');
+      const versionId = String(req.params.versionId ?? '');
+      const restored = store.restoreReportVersion(req.authUser!.id, reportId, versionId);
+      if (!restored) {
+        res.status(404).json({ error: 'Report or version not found.' });
+        return;
+      }
+      res.json({ report: restored });
+    }
+  );
+
+  app.get('/api/workspace/status', workspaceRateLimit, requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    res.json(store.getStorageStatus(req.authUser!.id));
+  });
+
   // Read-only Share Links
   app.get('/api/reports/:id/shares', workspaceRateLimit, requireAuth, (req: AuthenticatedRequest, res: Response) => {
     const reportId = String(req.params.id ?? '');
@@ -689,6 +720,223 @@ STRICT RULES:
       res.json(checked.result);
     } catch (err: unknown) {
       handleGeminiError(err, res, 'Could not answer your data question.');
+    }
+  });
+
+  app.post('/api/analyst', smallJson, aiRateLimit, async (req: Request, res: Response) => {
+    const ai = getGenAIClient();
+    if (!ai) {
+      res.status(503).json({
+        error:
+          'Gemini API key is not configured on the server. Add GEMINI_API_KEY in Settings > Secrets.',
+      });
+      return;
+    }
+
+    const validation = validateAskDataRequest(req.body);
+    if (!validation.ok) {
+      res.status(validation.status).json({ error: validation.error });
+      return;
+    }
+
+    const payload = validation.data;
+    const rawBody = (req.body ?? {}) as Record<string, unknown>;
+
+    const verifiedFacts = Array.isArray(rawBody.verifiedFacts)
+      ? rawBody.verifiedFacts
+          .filter(
+            (item): item is Record<string, unknown> => Boolean(item && typeof item === 'object')
+          )
+          .slice(0, 10)
+          .map((item) => ({
+            label: String(item.label ?? '').slice(0, 100),
+            value: String(item.value ?? '').slice(0, 60),
+            detail: String(item.detail ?? '').slice(0, 220),
+          }))
+          .filter((item) => item.label && item.value)
+      : [];
+
+    const history = Array.isArray(rawBody.history)
+      ? rawBody.history
+          .filter(
+            (item): item is Record<string, unknown> => Boolean(item && typeof item === 'object')
+          )
+          .slice(-4)
+          .map((item) => ({
+            question: String(item.question ?? '').slice(0, 300),
+            answer: String(item.answer ?? '').slice(0, 500),
+          }))
+          .filter((item) => item.question && item.answer)
+      : [];
+
+    const contextPayload = {
+      datasetName: payload.datasetName,
+      filteredRowCount: payload.filteredRowCount,
+      totalRowCount: payload.totalRowCount,
+      columns: payload.columns,
+      measures: payload.measures,
+      verifiedFacts,
+      numericSummary: payload.numericSummary,
+      categoryBreakdowns: payload.categoryBreakdowns,
+      timeSeries: payload.timeSeries,
+      activeFilters: payload.activeFilters,
+      recentConversation: history,
+    };
+
+    try {
+      const interaction = await withTimeout(
+        ai.interactions.create({
+          model: 'gemini-4-hydrogen',
+          system_instruction: `You are Mini BI's senior AI Business Analyst.
+STRICT GROUNDING RULES:
+1. Answer the user's business question strictly using the provided aggregated dataset summary, active filters, and "verifiedFacts" computed locally.
+2. NEVER invent, extrapolate, or fabricate numbers that are not supported by the summary or verifiedFacts.
+3. Clearly distinguish verified calculations (source: "verified_calculation") from estimates/directional interpretations (source: "estimate").
+4. If the dataset lacks required columns or has too few rows to answer reliably, set insufficientData: true and explain what data is missing.
+5. Do NOT output code, formulas, or raw SQL.
+6. Optionally provide "suggestedVisual" ONLY when a chart helps answer the question, picking column names verbatim from "columns" or measure names from "measures".
+7. Allowed visual types: ${ALLOWED_VISUAL_TYPES.join(', ')}. Allowed aggregations: ${ALLOWED_AGGREGATIONS.join(', ')}. Allowed granularities: ${ALLOWED_GRANULARITIES.join(', ')}. Allowed sortModes: ${ALLOWED_SORT_MODES.join(', ')}. Allowed anomalyMethods: ${ALLOWED_ANOMALY_METHODS.join(', ')}.
+8. Respect active filters and mention when results reflect a filtered subset.
+9. Provide 2-3 concrete, practical recommendations and 2-3 short follow-up questions.`,
+          input: `Business question: "${payload.question}"\n\nVerified aggregated dataset context (no raw rows included):\n${JSON.stringify(
+            contextPayload,
+            null,
+            2
+          )}`,
+          store: false,
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
+              properties: {
+                answer: {
+                  type: 'string',
+                  description: 'Direct, plain-language executive answer grounded strictly in provided data.',
+                },
+                evidence: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      label: { type: 'string' },
+                      value: { type: 'string' },
+                      detail: { type: 'string' },
+                      source: {
+                        type: 'string',
+                        description: 'Either verified_calculation or estimate',
+                      },
+                    },
+                    required: ['label', 'value', 'detail', 'source'],
+                  },
+                },
+                calculationNote: {
+                  type: 'string',
+                  description: 'Brief note explaining the aggregation, filters, and any caveats.',
+                },
+                recommendations: {
+                  type: 'array',
+                  items: { type: 'string' },
+                },
+                followUpQuestions: {
+                  type: 'array',
+                  items: { type: 'string' },
+                },
+                insufficientData: { type: 'boolean' },
+                suggestedVisual: {
+                  type: 'object',
+                  properties: {
+                    type: { type: 'string' },
+                    title: { type: 'string' },
+                    categoryField: { type: 'string' },
+                    secondaryCategoryField: { type: 'string' },
+                    valueField: { type: 'string' },
+                    secondaryValueField: { type: 'string' },
+                    aggregation: { type: 'string' },
+                    dateGranularity: { type: 'string' },
+                    sortMode: { type: 'string' },
+                    showTrendLine: { type: 'boolean' },
+                    showForecast: { type: 'boolean' },
+                    showConfidenceBand: { type: 'boolean' },
+                    anomalyMethod: { type: 'string' },
+                    heatmapMode: { type: 'string' },
+                    tableConditionalFormatting: { type: 'boolean' },
+                  },
+                  required: ['type', 'title', 'categoryField', 'valueField', 'aggregation', 'dateGranularity'],
+                },
+              },
+              required: [
+                'answer',
+                'evidence',
+                'calculationNote',
+                'recommendations',
+                'followUpQuestions',
+                'insufficientData',
+              ],
+            },
+          },
+        }),
+        GEMINI_TIMEOUT_MS
+      );
+
+      const rawText = (interaction.output_text ?? '').trim();
+      if (!rawText) {
+        res.status(502).json({ error: 'Gemini returned an empty analyst response.' });
+        return;
+      }
+
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        res.status(502).json({ error: 'Model returned invalid JSON for analyst response.' });
+        return;
+      }
+
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        res.status(502).json({ error: 'Model response had an unexpected format.' });
+        return;
+      }
+
+      const obj = parsed as Record<string, unknown>;
+      if (typeof obj.answer !== 'string' || !obj.answer.trim()) {
+        res.status(502).json({ error: 'Model response did not include an answer.' });
+        return;
+      }
+
+      // Validate optional suggestedVisual strictly against real schema
+      let validatedSuggestedVisual: Record<string, unknown> | undefined;
+      if (obj.suggestedVisual && typeof obj.suggestedVisual === 'object') {
+        const check = validateAndResolveAskDataResponse(
+          {
+            visual: obj.suggestedVisual,
+            filters: [],
+            explanation: obj.answer,
+          },
+          payload.columns,
+          payload.measures
+        );
+        if (check.ok) {
+          validatedSuggestedVisual = check.result.visual as unknown as Record<string, unknown>;
+        }
+      }
+
+      res.json({
+        answer: obj.answer.trim().slice(0, 1800),
+        evidence: Array.isArray(obj.evidence) ? obj.evidence.slice(0, 6) : [],
+        calculationNote:
+          typeof obj.calculationNote === 'string' ? obj.calculationNote.trim().slice(0, 420) : '',
+        recommendations: Array.isArray(obj.recommendations)
+          ? obj.recommendations.map((r) => String(r).slice(0, 260)).filter(Boolean).slice(0, 5)
+          : [],
+        followUpQuestions: Array.isArray(obj.followUpQuestions)
+          ? obj.followUpQuestions.map((q) => String(q).slice(0, 160)).filter(Boolean).slice(0, 4)
+          : [],
+        insufficientData: Boolean(obj.insufficientData),
+        ...(validatedSuggestedVisual ? { suggestedVisual: validatedSuggestedVisual } : {}),
+      });
+    } catch (err: unknown) {
+      handleGeminiError(err, res, 'Could not complete business analyst request.');
     }
   });
 
