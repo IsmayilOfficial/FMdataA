@@ -55,6 +55,12 @@ export type CleaningStepDraft =
   | { type: 'rename_column'; oldName: string; newName: string }
   | { type: 'remove_column'; columnName: string };
 
+export interface DataHealthRowSample {
+  rowIndex: number; // 0-based index in current rows array
+  value: string;
+  context: string;
+}
+
 export interface DataHealthIssue {
   id: string;
   kind: HealthIssueKind;
@@ -69,6 +75,8 @@ export interface DataHealthIssue {
   previewAfter?: string;
   /** True when the suggested fix could remove user data rows/columns */
   isDestructive?: boolean;
+  /** Sample rows for guided inspection & manual fix workflows */
+  affectedRows?: DataHealthRowSample[];
   /** Reversible cleaning step(s) that can be applied individually or in batch */
   proposedSteps: CleaningStepDraft[];
 }
@@ -124,6 +132,20 @@ function computeIqrOutliers(values: number[]): {
 
 const SUSPICIOUS_NON_NEGATIVE_RE =
   /\b(revenue|sales|price|cost|expense|amount|qty|quantity|units?|orders?|stock|inventory|count|fee|tax|discount)\b/i;
+
+const MAX_AFFECTED_ROW_SAMPLES = 40;
+
+function formatRowContext(row: DataRow, columns: ColumnSchema[], excludeCol: string): string {
+  const parts: string[] = [];
+  for (let i = 0; i < columns.length && parts.length < 2; i++) {
+    const col = columns[i];
+    if (col.name === excludeCol) continue;
+    const val = row[col.name];
+    if (val === null || val === undefined || val === '') continue;
+    parts.push(`${col.name}: ${String(val).slice(0, 28)}`);
+  }
+  return parts.join(' · ') || '—';
+}
 
 export function analyzeDataHealth(
   columns: ColumnSchema[],
@@ -444,13 +466,24 @@ export function analyzeDataHealth(
     if (col.type === 'date' && nonBlankCount > 0) {
       const dayFirst = detectDateOrderForValues(nonBlankStrings.slice(0, 200));
       const timestamps: number[] = [];
+      const invalidSamples: DataHealthRowSample[] = [];
       let invalidCount = 0;
       let sampleInvalid = '';
-      for (let i = 0; i < nonBlankStrings.length; i++) {
-        const parsed = parseDateValue(nonBlankStrings[i], dayFirst);
+      for (let r = 0; r < rowCount; r++) {
+        const raw = rows[r][colName];
+        if (isBlank(raw)) continue;
+        const text = typeof raw === 'string' ? raw : String(raw);
+        const parsed = parseDateValue(text, dayFirst);
         if (!parsed) {
           invalidCount++;
-          if (!sampleInvalid) sampleInvalid = nonBlankStrings[i];
+          if (!sampleInvalid) sampleInvalid = text;
+          if (invalidSamples.length < MAX_AFFECTED_ROW_SAMPLES) {
+            invalidSamples.push({
+              rowIndex: r,
+              value: text,
+              context: formatRowContext(rows[r], columns, colName),
+            });
+          }
         } else {
           timestamps.push(parsed.getTime());
         }
@@ -467,9 +500,10 @@ export function analyzeDataHealth(
           affectedCount: invalidCount,
           affectedPct: pct(invalidCount, nonBlankCount),
           recommendation:
-            'Inspect and correct malformed date strings or drop rows only if they are corrupted imports.',
+            'Inspect the affected rows below and replace malformed dates with standard YYYY-MM-DD values.',
           previewBefore: `"${sampleInvalid}"`,
           previewAfter: 'Standard YYYY-MM-DD',
+          affectedRows: invalidSamples,
           proposedSteps: [],
         });
       }
@@ -517,6 +551,19 @@ export function analyzeDataHealth(
     // 8. Suspicious numeric values & IQR outliers
     if (isNumericColumnType(col.type) && numericVals.length > 0) {
       if (nonNumericCount > 0) {
+        const badSamples: DataHealthRowSample[] = [];
+        for (let r = 0; r < rowCount && badSamples.length < MAX_AFFECTED_ROW_SAMPLES; r++) {
+          const raw = rows[r][colName];
+          if (isBlank(raw)) continue;
+          const n = parseNumericValue(raw);
+          if (n === null || !Number.isFinite(n)) {
+            badSamples.push({
+              rowIndex: r,
+              value: String(raw),
+              context: formatRowContext(rows[r], columns, colName),
+            });
+          }
+        }
         issues.push({
           id: `non_num_${col.id}`,
           kind: 'suspicious_numeric',
@@ -526,12 +573,26 @@ export function analyzeDataHealth(
           description: `${nonNumericCount.toLocaleString()} non-empty value${nonNumericCount === 1 ? '' : 's'} cannot be parsed as numbers in this numeric column.`,
           affectedCount: nonNumericCount,
           affectedPct: pct(nonNumericCount, Math.max(1, nonBlankCount)),
-          recommendation: 'Clean or replace non-numeric tokens (e.g. "N/A", "TBD") with blanks or valid numbers.',
+          recommendation: 'Inspect and replace non-numeric tokens (e.g. "N/A", "TBD") with blanks or valid numbers.',
+          affectedRows: badSamples,
           proposedSteps: [],
         });
       }
 
       if (negativeVals.length > 0 && SUSPICIOUS_NON_NEGATIVE_RE.test(colName)) {
+        const negSamples: DataHealthRowSample[] = [];
+        for (let r = 0; r < rowCount && negSamples.length < MAX_AFFECTED_ROW_SAMPLES; r++) {
+          const raw = rows[r][colName];
+          if (isBlank(raw)) continue;
+          const n = parseNumericValue(raw);
+          if (n !== null && Number.isFinite(n) && n < 0) {
+            negSamples.push({
+              rowIndex: r,
+              value: String(raw),
+              context: formatRowContext(rows[r], columns, colName),
+            });
+          }
+        }
         issues.push({
           id: `neg_num_${col.id}`,
           kind: 'suspicious_numeric',
@@ -542,13 +603,27 @@ export function analyzeDataHealth(
           affectedCount: negativeVals.length,
           affectedPct: pct(negativeVals.length, numericVals.length),
           recommendation:
-            'Confirm whether negative values represent valid refunds/credits or data entry mistakes before altering them.',
+            'Inspect each row below to confirm valid refunds/credits or replace erroneous negative values.',
+          affectedRows: negSamples,
           proposedSteps: [],
         });
       }
 
       const iqr = computeIqrOutliers(numericVals);
       if (iqr.count > 0) {
+        const outlierSamples: DataHealthRowSample[] = [];
+        for (let r = 0; r < rowCount && outlierSamples.length < MAX_AFFECTED_ROW_SAMPLES; r++) {
+          const raw = rows[r][colName];
+          if (isBlank(raw)) continue;
+          const n = parseNumericValue(raw);
+          if (n !== null && Number.isFinite(n) && (n < iqr.low || n > iqr.high)) {
+            outlierSamples.push({
+              rowIndex: r,
+              value: String(raw),
+              context: formatRowContext(rows[r], columns, colName),
+            });
+          }
+        }
         issues.push({
           id: `outlier_${col.id}`,
           kind: 'outliers',
@@ -560,6 +635,7 @@ export function analyzeDataHealth(
           affectedPct: pct(iqr.count, numericVals.length),
           recommendation:
             'Keep valid extreme deals, or enable "Auto-detect outliers" on line charts to prevent skewing trendlines.',
+          affectedRows: outlierSamples,
           proposedSteps: [],
         });
       }

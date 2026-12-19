@@ -9,6 +9,7 @@ import {
   X,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
+import { useLanguage } from '../context/LanguageContext';
 import {
   AggregationType,
   ColumnNumberFormat,
@@ -86,6 +87,7 @@ export function GoalsTab({
   onDeleteGoal,
   onPinGoalAsGauge,
 }: GoalsTabProps) {
+  const { t } = useLanguage();
   const numericCols = useMemo(() => columns.filter((c) => isNumericColumnType(c.type)), [columns]);
   const dateCols = useMemo(() => columns.filter((c) => c.type === 'date'), [columns]);
 
@@ -174,11 +176,13 @@ export function GoalsTab({
             </div>
             <div>
               <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
-                Business Metrics & Goals
+                {t('Business Metrics & Goals', 'Biznes Göstəriciləri və Hədəflər')}
               </h2>
               <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">
-                Track revenue, profit, budget, inventory, and custom KPIs against targets with MoM /
-                YoY comparisons and one-click dashboard gauges.
+                {t(
+                  'Track revenue, profit, budget, inventory, and custom KPIs against targets with MoM / YoY comparisons and one-click dashboard gauges.',
+                  'Gəlir, mənfəət, büdcə, stok və fərdi KPI-ları hədəflərlə müqayisəli izləyin və bir kliklə panelə əlavə edin.'
+                )}
               </p>
             </div>
           </div>
@@ -191,7 +195,7 @@ export function GoalsTab({
               className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-blue-700 disabled:opacity-45"
             >
               <Plus className="h-3.5 w-3.5" />
-              <span>Add goal</span>
+              <span>{t('Add goal', 'Hədəf əlavə et')}</span>
             </button>
           )}
         </section>
@@ -200,11 +204,11 @@ export function GoalsTab({
         {goals.length > 0 && (
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
             {[
-              { label: 'Total goals', value: summary.total, tone: 'text-slate-900 dark:text-slate-100' },
-              { label: 'Exceeded', value: summary.exceeded, tone: 'text-emerald-600 dark:text-emerald-400' },
-              { label: 'On track', value: summary.onTrack, tone: 'text-blue-600 dark:text-blue-400' },
-              { label: 'At risk', value: summary.atRisk, tone: 'text-amber-600 dark:text-amber-400' },
-              { label: 'Behind', value: summary.behind, tone: 'text-red-600 dark:text-red-400' },
+              { label: t('Total goals', 'Ümumi hədəflər'), value: summary.total, tone: 'text-slate-900 dark:text-slate-100' },
+              { label: t('Exceeded', 'Aşıldı'), value: summary.exceeded, tone: 'text-emerald-600 dark:text-emerald-400' },
+              { label: t('On track', 'Yolundadır'), value: summary.onTrack, tone: 'text-blue-600 dark:text-blue-400' },
+              { label: t('At risk', 'Risk altında'), value: summary.atRisk, tone: 'text-amber-600 dark:text-amber-400' },
+              { label: t('Behind', 'Geridə'), value: summary.behind, tone: 'text-red-600 dark:text-red-400' },
             ].map((item) => (
               <div
                 key={item.label}

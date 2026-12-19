@@ -77,6 +77,7 @@ interface DataTabProps {
   ) => number;
   onUploadClick: () => void;
   onLoadSample: () => void;
+  requestedView?: { view: 'grid' | 'health'; nonce: number };
 }
 
 const DATA_ROW_HEIGHT = 33;
@@ -97,8 +98,15 @@ export function DataTab({
   onReplaceValues,
   onUploadClick,
   onLoadSample,
+  requestedView,
 }: DataTabProps) {
-  const [dataView, setDataView] = useState<'grid' | 'health'>('grid');
+  const [dataView, setDataView] = useState<'grid' | 'health'>(requestedView?.view ?? 'grid');
+
+  useEffect(() => {
+    if (requestedView) {
+      setDataView(requestedView.view);
+    }
+  }, [requestedView?.nonce, requestedView?.view]);
   const [showCleanPanel, setShowCleanPanel] = useState(true);
   const [editingColId, setEditingColId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState('');

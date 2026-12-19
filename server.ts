@@ -17,14 +17,14 @@ import {
   validateAndResolveAskDataResponse,
   validateAskDataRequest,
   validateTrendAnalysisRequest,
-} from './src/utils/askDataSchema';
-import { SlidingWindowRateLimiter } from './src/utils/rateLimiter';
-import { MiniBISqliteStore, SafeUserRecord } from './src/server/sqliteStore';
+} from './src/utils/askDataSchema.ts';
+import { SlidingWindowRateLimiter } from './src/utils/rateLimiter.ts';
+import { MiniBISqliteStore, type SafeUserRecord } from './src/server/sqliteStore.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 const API_REQUEST_BODY_LIMIT = '128kb';
 const WORKSPACE_BODY_LIMIT = '10mb';
 const GEMINI_TIMEOUT_MS = 15_000;
@@ -769,6 +769,52 @@ STRICT RULES:
           .filter((item) => item.question && item.answer)
       : [];
 
+    const activeGoals = Array.isArray(rawBody.activeGoals)
+      ? rawBody.activeGoals
+          .filter(
+            (item): item is Record<string, unknown> => Boolean(item && typeof item === 'object')
+          )
+          .slice(0, 6)
+          .map((item) => ({
+            name: String(item.name ?? '').slice(0, 80),
+            category: String(item.category ?? '').slice(0, 30),
+            metricField: String(item.metricField ?? '').slice(0, 60),
+            actual: String(item.actual ?? '').slice(0, 40),
+            target: String(item.target ?? '').slice(0, 40),
+            status: String(item.status ?? '').slice(0, 24),
+            variance: String(item.variance ?? '').slice(0, 40),
+          }))
+          .filter((item) => item.name)
+      : [];
+
+    const localDrivers = Array.isArray(rawBody.drivers)
+      ? rawBody.drivers
+          .filter(
+            (item): item is Record<string, unknown> => Boolean(item && typeof item === 'object')
+          )
+          .slice(0, 4)
+          .map((item) => ({
+            label: String(item.label ?? '').slice(0, 80),
+            impact: String(item.impact ?? '').slice(0, 80),
+            direction: String(item.direction ?? 'neutral').slice(0, 16),
+          }))
+          .filter((item) => item.label)
+      : [];
+
+    const localCorrelations = Array.isArray(rawBody.correlations)
+      ? rawBody.correlations
+          .filter(
+            (item): item is Record<string, unknown> => Boolean(item && typeof item === 'object')
+          )
+          .slice(0, 3)
+          .map((item) => ({
+            pair: String(item.pair ?? '').slice(0, 80),
+            r: String(item.r ?? '').slice(0, 16),
+            interpretation: String(item.interpretation ?? '').slice(0, 120),
+          }))
+          .filter((item) => item.pair)
+      : [];
+
     const contextPayload = {
       datasetName: payload.datasetName,
       filteredRowCount: payload.filteredRowCount,
@@ -776,6 +822,9 @@ STRICT RULES:
       columns: payload.columns,
       measures: payload.measures,
       verifiedFacts,
+      activeGoals,
+      drivers: localDrivers,
+      correlations: localCorrelations,
       numericSummary: payload.numericSummary,
       categoryBreakdowns: payload.categoryBreakdowns,
       timeSeries: payload.timeSeries,
@@ -789,15 +838,17 @@ STRICT RULES:
           model: 'gemini-4-hydrogen',
           system_instruction: `You are Mini BI's senior AI Business Analyst.
 STRICT GROUNDING RULES:
-1. Answer the user's business question strictly using the provided aggregated dataset summary, active filters, and "verifiedFacts" computed locally.
+1. Answer the user's business question strictly using the provided aggregated dataset summary, active filters, "activeGoals", "drivers", "correlations", and "verifiedFacts" computed locally.
 2. NEVER invent, extrapolate, or fabricate numbers that are not supported by the summary or verifiedFacts.
-3. Clearly distinguish verified calculations (source: "verified_calculation") from estimates/directional interpretations (source: "estimate").
-4. If the dataset lacks required columns or has too few rows to answer reliably, set insufficientData: true and explain what data is missing.
-5. Do NOT output code, formulas, or raw SQL.
-6. Optionally provide "suggestedVisual" ONLY when a chart helps answer the question, picking column names verbatim from "columns" or measure names from "measures".
-7. Allowed visual types: ${ALLOWED_VISUAL_TYPES.join(', ')}. Allowed aggregations: ${ALLOWED_AGGREGATIONS.join(', ')}. Allowed granularities: ${ALLOWED_GRANULARITIES.join(', ')}. Allowed sortModes: ${ALLOWED_SORT_MODES.join(', ')}. Allowed anomalyMethods: ${ALLOWED_ANOMALY_METHODS.join(', ')}.
-8. Respect active filters and mention when results reflect a filtered subset.
-9. Provide 2-3 concrete, practical recommendations and 2-3 short follow-up questions.`,
+3. When "activeGoals" are present and relevant, explicitly evaluate progress toward those targets (on track, exceeded, at risk, or behind).
+4. Include concise "drivers" and "correlations" grounded verbatim in the provided context whenever helpful.
+5. Clearly distinguish verified calculations (source: "verified_calculation") from estimates/directional interpretations (source: "estimate").
+6. If the dataset lacks required columns or has too few rows to answer reliably, set insufficientData: true and explain what data is missing.
+7. Do NOT output code, formulas, or raw SQL.
+8. Optionally provide "suggestedVisual" ONLY when a chart helps answer the question, picking column names verbatim from "columns" or measure names from "measures".
+9. Allowed visual types: ${ALLOWED_VISUAL_TYPES.join(', ')}. Allowed aggregations: ${ALLOWED_AGGREGATIONS.join(', ')}. Allowed granularities: ${ALLOWED_GRANULARITIES.join(', ')}. Allowed sortModes: ${ALLOWED_SORT_MODES.join(', ')}. Allowed anomalyMethods: ${ALLOWED_ANOMALY_METHODS.join(', ')}.
+10. Respect active filters and mention when results reflect a filtered subset.
+11. Provide 2-3 concrete, practical recommendations and 2-3 short follow-up questions.`,
           input: `Business question: "${payload.question}"\n\nVerified aggregated dataset context (no raw rows included):\n${JSON.stringify(
             contextPayload,
             null,
@@ -828,6 +879,33 @@ STRICT GROUNDING RULES:
                       },
                     },
                     required: ['label', 'value', 'detail', 'source'],
+                  },
+                },
+                drivers: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      label: { type: 'string' },
+                      impact: { type: 'string' },
+                      direction: {
+                        type: 'string',
+                        description: 'One of: positive, negative, neutral',
+                      },
+                    },
+                    required: ['label', 'impact', 'direction'],
+                  },
+                },
+                correlations: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      pair: { type: 'string' },
+                      r: { type: 'string' },
+                      interpretation: { type: 'string' },
+                    },
+                    required: ['pair', 'r', 'interpretation'],
                   },
                 },
                 calculationNote: {
@@ -924,6 +1002,10 @@ STRICT GROUNDING RULES:
       res.json({
         answer: obj.answer.trim().slice(0, 1800),
         evidence: Array.isArray(obj.evidence) ? obj.evidence.slice(0, 6) : [],
+        drivers: Array.isArray(obj.drivers) ? obj.drivers.slice(0, 4) : localDrivers,
+        correlations: Array.isArray(obj.correlations)
+          ? obj.correlations.slice(0, 3)
+          : localCorrelations,
         calculationNote:
           typeof obj.calculationNote === 'string' ? obj.calculationNote.trim().slice(0, 420) : '',
         recommendations: Array.isArray(obj.recommendations)
@@ -943,7 +1025,7 @@ STRICT GROUNDING RULES:
   if (process.env.NODE_ENV === 'production') {
     const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir));
-    app.get('/{*splat}', (_req, res) => {
+    app.get('*', (_req, res) => {
       const indexHtml = path.join(distDir, 'index.html');
       if (fs.existsSync(indexHtml)) {
         res.sendFile(indexHtml);
@@ -965,4 +1047,7 @@ STRICT GROUNDING RULES:
   });
 }
 
-startServer();
+startServer().catch((err) => {
+  console.error('Failed to start Mini BI server:', err);
+  process.exit(1);
+});

@@ -67,4 +67,30 @@ describe('analyzeDataHealth', () => {
     const dupIssue = report.issues.find((i) => i.kind === 'duplicate_rows');
     expect(dupIssue?.isDestructive).toBe(true);
   });
+
+  it('populates affectedRows samples for invalid dates, suspicious negatives, and outliers', () => {
+    const columns: ColumnSchema[] = [
+      { id: 'd1', name: 'OrderDate', type: 'date' },
+      { id: 'n1', name: 'Revenue', type: 'currency' },
+    ];
+    const rows: DataRow[] = [
+      { OrderDate: '2025-01-01', Revenue: 100 },
+      { OrderDate: '2025-01-02', Revenue: 105 },
+      { OrderDate: '2025-01-03', Revenue: 98 },
+      { OrderDate: '2025-01-04', Revenue: 102 },
+      { OrderDate: '2025-01-05', Revenue: 101 },
+      { OrderDate: '2025-01-06', Revenue: 99 },
+      { OrderDate: 'not-a-date', Revenue: -50 },
+      { OrderDate: '2025-01-08', Revenue: 9999 },
+    ];
+
+    const report = analyzeDataHealth(columns, rows);
+    const badDate = report.issues.find((i) => i.kind === 'invalid_dates');
+    const negIssue = report.issues.find((i) => i.kind === 'suspicious_numeric');
+    const outlierIssue = report.issues.find((i) => i.kind === 'outliers');
+
+    expect(badDate?.affectedRows?.some((r) => r.value === 'not-a-date')).toBe(true);
+    expect(negIssue?.affectedRows?.some((r) => r.value === '-50')).toBe(true);
+    expect(outlierIssue?.affectedRows?.some((r) => r.value === '9999')).toBe(true);
+  });
 });

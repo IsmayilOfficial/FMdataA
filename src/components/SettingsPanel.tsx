@@ -12,6 +12,8 @@ import {
   Layers,
   LayoutGrid,
   LineChart as LineChartIcon,
+  PanelRightClose,
+  PanelRightOpen,
   PieChart as PieChartIcon,
   RotateCcw,
   SlidersHorizontal,
@@ -53,6 +55,8 @@ interface SettingsPanelProps {
   columns: ColumnSchema[];
   measures?: MeasureDef[];
   columnFormats?: Record<string, ColumnNumberFormat>;
+  isCollapsed?: boolean;
+  onToggleCollapse?: () => void;
   onUpdateColumnFormat?: (columnName: string, format: ColumnNumberFormat | null) => void;
   onUpdateVisual: (visualId: string, patch: Partial<VisualConfig>) => void;
   onQuickCreateVisual: (type: VisualType) => void;
@@ -95,6 +99,8 @@ export function SettingsPanel({
   columns,
   measures = [],
   columnFormats = {},
+  isCollapsed = false,
+  onToggleCollapse,
   onUpdateColumnFormat,
   onUpdateVisual,
   onQuickCreateVisual,
@@ -439,15 +445,50 @@ export function SettingsPanel({
     );
   };
 
+  if (isCollapsed) {
+    return (
+      <aside
+        aria-label="Visual settings (collapsed)"
+        className="hidden w-10 shrink-0 flex-col items-center border-l border-slate-200 bg-white py-3 lg:flex dark:border-slate-800 dark:bg-slate-900"
+      >
+        <button
+          type="button"
+          onClick={onToggleCollapse}
+          title="Expand Settings panel"
+          aria-label="Expand Settings panel"
+          className="rounded-md p-1.5 text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+        >
+          <PanelRightOpen className="h-4 w-4" />
+        </button>
+        <span className="mt-4 text-[11px] font-semibold tracking-wider text-slate-400 uppercase [writing-mode:vertical-rl] dark:text-slate-500">
+          Settings
+        </span>
+      </aside>
+    );
+  }
+
   if (columns.length === 0) {
     return (
       <aside
         aria-label="Visual settings"
         className="hidden w-72 shrink-0 flex-col border-l border-slate-200 bg-white p-4 xl:flex dark:border-slate-800 dark:bg-slate-900"
       >
-        <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
-          Visual settings
-        </h2>
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
+            Visual settings
+          </h2>
+          {onToggleCollapse && (
+            <button
+              type="button"
+              onClick={onToggleCollapse}
+              title="Collapse Settings panel"
+              aria-label="Collapse Settings panel"
+              className="rounded p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+            >
+              <PanelRightClose className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
         <p className="mt-2 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
           Load a dataset first to build and customize charts, KPI cards, tables, and slicers.
         </p>
@@ -462,9 +503,22 @@ export function SettingsPanel({
         className="scrollbar-thin flex w-full shrink-0 flex-col gap-5 overflow-y-auto border-t border-slate-200 bg-white p-4 lg:w-72 lg:border-t-0 lg:border-l dark:border-slate-800 dark:bg-slate-900"
       >
         <div>
-          <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
-            Visualizations
-          </h2>
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Visualizations
+            </h2>
+            {onToggleCollapse && (
+              <button
+                type="button"
+                onClick={onToggleCollapse}
+                title="Collapse Settings panel"
+                aria-label="Collapse Settings panel"
+                className="rounded p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+              >
+                <PanelRightClose className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
             Choose a visual type to add it to the current page, or click a visual on the canvas to edit it.
           </p>
@@ -661,9 +715,22 @@ export function SettingsPanel({
         <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
           Visual settings
         </h2>
-        <span className="text-xs text-slate-500 capitalize dark:text-slate-400">
-          {selectedVisual.type}
-        </span>
+        <div className="flex items-center gap-1.5">
+          <span className="text-xs text-slate-500 capitalize dark:text-slate-400">
+            {selectedVisual.type}
+          </span>
+          {onToggleCollapse && (
+            <button
+              type="button"
+              onClick={onToggleCollapse}
+              title="Collapse Settings panel"
+              aria-label="Collapse Settings panel"
+              className="rounded p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+            >
+              <PanelRightClose className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="mt-4 space-y-4">

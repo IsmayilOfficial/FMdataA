@@ -1,14 +1,14 @@
 import {
-  AggregatedDatum,
-  AggregationType,
-  ColumnNumberFormat,
-  ColumnSchema,
-  DataRow,
-  DateGranularity,
-  TrendLineType,
+  type AggregatedDatum,
+  type AggregationType,
+  type ColumnNumberFormat,
+  type ColumnSchema,
+  type DataRow,
+  type DateGranularity,
+  type TrendLineType,
   isNumericColumnType,
-} from '../types/bi';
-import { detectDateOrderForValues, parseDateValue, parseNumericValue } from './dataParser';
+} from '../types/bi.ts';
+import { detectDateOrderForValues, parseDateValue, parseNumericValue } from './dataParser.ts';
 
 export interface TrendConfidenceBandPoint {
   lower: number;

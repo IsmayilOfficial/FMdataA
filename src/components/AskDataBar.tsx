@@ -1,5 +1,6 @@
 import { Loader2, MessageSquare, Sparkles, X } from 'lucide-react';
 import { useMemo, useState } from 'react';
+import { useLanguage } from '../context/LanguageContext';
 import { ColumnSchema, isNumericColumnType } from '../types/bi';
 
 interface AskDataBarProps {
@@ -21,6 +22,7 @@ export function AskDataBar({
   onDismissFeedback,
   onOpenAnalyst,
 }: AskDataBarProps) {
+  const { t } = useLanguage();
   const [question, setQuestion] = useState('');
 
   const suggestions = useMemo(() => {
@@ -68,15 +70,18 @@ export function AskDataBar({
             value={question}
             maxLength={400}
             onChange={(e) => setQuestion(e.target.value)}
-            placeholder="Ask your data in plain English (e.g. 'Forecast revenue over date' or 'Correlation matrix')…"
-            aria-label="Ask your data question"
+            placeholder={t(
+              "Ask your data in plain English (e.g. 'Forecast revenue over date' or 'Correlation matrix')…",
+              "Məlumatınıza sadə dildə sual verin (məs. 'Gəliri proqnozlaşdır' və ya 'Korrelyasiya matrisi')…"
+            )}
+            aria-label={t('Ask your data question', 'Məlumat sualı')}
             className="min-w-0 flex-1 bg-transparent text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-slate-100"
           />
           {question && !isLoading && (
             <button
               type="button"
               onClick={() => setQuestion('')}
-              aria-label="Clear question"
+              aria-label={t('Clear question', 'Sualı təmizlə')}
               className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
             >
               <X className="h-3 w-3" />
@@ -92,10 +97,10 @@ export function AskDataBar({
           {isLoading ? (
             <>
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              <span>Building…</span>
+              <span>{t('Building…', 'Hazırlanır…')}</span>
             </>
           ) : (
-            <span>Ask data</span>
+            <span>{t('Ask data', 'Sual ver')}</span>
           )}
         </button>
 
@@ -106,7 +111,7 @@ export function AskDataBar({
             className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-medium text-blue-700 transition-colors hover:bg-blue-100 dark:border-blue-900/60 dark:bg-blue-950/50 dark:text-blue-300 dark:hover:bg-blue-900/60"
           >
             <MessageSquare className="h-3.5 w-3.5" />
-            <span>AI Analyst</span>
+            <span>{t('AI Analyst', 'AI Analitik')}</span>
           </button>
         )}
 

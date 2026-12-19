@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -127,10 +128,24 @@ export class MiniBISqliteStore {
 
     if (targetPath !== ':memory:') {
       const resolved = path.resolve(targetPath);
-      fs.mkdirSync(path.dirname(resolved), { recursive: true });
-      this.db = new DatabaseSync(resolved);
-      this.db.exec('PRAGMA journal_mode = WAL;');
-      this.isPersistentPath = true;
+      let openedDb: DatabaseSync | null = null;
+      let persistent = true;
+      try {
+        fs.mkdirSync(path.dirname(resolved), { recursive: true });
+        openedDb = new DatabaseSync(resolved);
+        openedDb.exec('PRAGMA journal_mode = WAL;');
+      } catch (err) {
+        const fallbackPath = path.join(os.tmpdir(), 'mini-bi.sqlite');
+        console.warn(
+          `[MiniBI] Could not open SQLite DB at ${resolved} (${err instanceof Error ? err.message : String(err)}). Falling back to ${fallbackPath}.`
+        );
+        fs.mkdirSync(path.dirname(fallbackPath), { recursive: true });
+        openedDb = new DatabaseSync(fallbackPath);
+        openedDb.exec('PRAGMA journal_mode = WAL;');
+        persistent = false;
+      }
+      this.db = openedDb;
+      this.isPersistentPath = persistent;
     } else {
       this.db = new DatabaseSync(':memory:');
       this.isPersistentPath = false;

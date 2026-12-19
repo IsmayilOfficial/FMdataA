@@ -1,4 +1,4 @@
-import { Check, ChevronRight, GripVertical, RotateCcw, Search, Trash2, X } from 'lucide-react';
+import { Check, ChevronRight, GripVertical, Maximize2, RotateCcw, Search, Sparkles, Table2, Trash2, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Area,
@@ -78,6 +78,7 @@ interface VisualCardProps {
   isSelected: boolean;
   isDark: boolean;
   isReadOnly?: boolean;
+  isFocused?: boolean;
   highlightOnClick?: boolean;
   gridContainerWidth: number;
   zoomScale?: number;
@@ -85,6 +86,9 @@ interface VisualCardProps {
   onUpdate: (visualId: string, patch: Partial<VisualConfig>) => void;
   onMoveOrder?: (visualId: string, direction: -1 | 1) => void;
   onRemove: (visualId: string) => void;
+  onFocus?: (visual: VisualConfig) => void;
+  onInspectRows?: (visual: VisualConfig) => void;
+  onExplainChart?: (visual: VisualConfig) => void;
   onToggleFilter: (
     sourceVisualId: string,
     field: string,
@@ -573,6 +577,7 @@ export function VisualCard({
   isSelected,
   isDark,
   isReadOnly = false,
+  isFocused = false,
   highlightOnClick = true,
   gridContainerWidth,
   zoomScale = 1,
@@ -580,6 +585,9 @@ export function VisualCard({
   onUpdate,
   onMoveOrder,
   onRemove,
+  onFocus,
+  onInspectRows,
+  onExplainChart,
   onToggleFilter,
   onClearVisualFilter,
   onDragStartCard,
@@ -3102,7 +3110,7 @@ export function VisualCard({
       onSelect(visual.id);
       return;
     }
-    if (isReadOnly) return;
+    if (isReadOnly || isFocused) return;
     const action = computeKeyboardMoveOrResize(visual, e.key, e.shiftKey);
     if (!action) return;
     e.preventDefault();
@@ -3124,27 +3132,27 @@ export function VisualCard({
       tabIndex={0}
       role="region"
       aria-roledescription="dashboard visual"
-      aria-label={`${chartAriaSummary} ${isReadOnly ? '' : 'Use arrow keys to move or Shift plus arrow keys to resize.'}`}
+      aria-label={`${chartAriaSummary} ${isReadOnly || isFocused ? '' : 'Use arrow keys to move or Shift plus arrow keys to resize.'}`}
       onKeyDown={handleCardKeyDown}
       onClick={() => onSelect(visual.id)}
       onDragOver={(e) => {
-        if (isReadOnly) return;
+        if (isReadOnly || isFocused) return;
         e.preventDefault();
         onDragEnterCard(visual.id);
       }}
       onDrop={(e) => {
-        if (isReadOnly) return;
+        if (isReadOnly || isFocused) return;
         e.preventDefault();
         e.stopPropagation();
         onDropOnCard(visual.id, e.clientX);
       }}
       onAnimationEnd={() => setHasEntered(true)}
-      className={`group relative col-span-12 flex flex-col rounded-xl border transition-shadow focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:outline-none ${colSpanClass} ${
-        !hasEntered && !isBeingDragged ? 'animate-visual-enter' : ''
+      className={`group relative col-span-12 flex flex-col rounded-xl border transition-shadow focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:outline-none ${isFocused ? 'w-full' : colSpanClass} ${
+        !hasEntered && !isBeingDragged && !isFocused ? 'animate-visual-enter' : ''
       } ${
         isDragTarget
           ? 'border-blue-500 ring-2 ring-blue-500/30'
-          : isSelected
+          : isSelected && !isFocused
             ? 'border-blue-500 ring-1 ring-blue-500/40 dark:border-blue-400'
             : 'border-slate-200 hover:border-slate-300 dark:border-slate-800 dark:hover:border-slate-700'
       } ${isBeingDragged ? 'opacity-50' : ''} ${isResizing ? 'select-none' : ''}`}
@@ -3152,10 +3160,10 @@ export function VisualCard({
         {
           height: `${visual.height}px`,
           backgroundColor: cardBackgroundColor,
-          ...(!hasEntered && entranceDelayMs > 0
+          ...(!hasEntered && !isFocused && entranceDelayMs > 0
             ? { animationDelay: `${entranceDelayMs}ms` }
             : {}),
-          ...(snappedColStart
+          ...(!isFocused && snappedColStart
             ? { '--col-placement': `${snappedColStart} / span ${visual.colSpan}` }
             : {}),
         } as React.CSSProperties
@@ -3163,9 +3171,9 @@ export function VisualCard({
     >
       {/* Visual header (drag handle + editable title + actions) */}
       <div
-        draggable={!editingTitle && !isReadOnly}
+        draggable={!editingTitle && !isReadOnly && !isFocused}
         onDragStart={(e) => {
-          if (isReadOnly) return;
+          if (isReadOnly || isFocused) return;
           e.dataTransfer.effectAllowed = 'move';
           e.dataTransfer.setData('text/plain', visual.id);
           const cardRect =
@@ -3174,11 +3182,11 @@ export function VisualCard({
           onDragStartCard(visual.id, e.clientX - cardRect.left);
         }}
         className={`flex h-11 shrink-0 items-center justify-between gap-2 border-b border-slate-100 px-3 dark:border-slate-800 ${
-          isReadOnly ? '' : 'cursor-grab active:cursor-grabbing'
+          isReadOnly || isFocused ? '' : 'cursor-grab active:cursor-grabbing'
         }`}
       >
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
-          {!isReadOnly && (
+          {!isReadOnly && !isFocused && (
             <GripVertical
               className="h-4 w-4 shrink-0 text-slate-300 transition-colors group-hover:text-slate-500 dark:text-slate-600 dark:group-hover:text-slate-400"
               aria-hidden="true"
@@ -3246,7 +3254,49 @@ export function VisualCard({
               Clear ({selectedKeys.size})
             </button>
           )}
-          {!isReadOnly && (
+          {!isReadOnly && onExplainChart && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onExplainChart(visual);
+              }}
+              aria-label={`Explain ${visual.title}`}
+              title="Explain chart with AI Analyst"
+              className="rounded p-1 text-slate-400 opacity-60 transition-opacity hover:bg-blue-50 hover:text-blue-600 group-hover:opacity-100 focus-visible:opacity-100 dark:hover:bg-blue-950/60 dark:hover:text-blue-400"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+            </button>
+          )}
+          {onInspectRows && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onInspectRows(visual);
+              }}
+              aria-label={`Inspect rows for ${visual.title}`}
+              title="Inspect underlying rows"
+              className="rounded p-1 text-slate-400 opacity-60 transition-opacity hover:bg-slate-100 hover:text-slate-700 group-hover:opacity-100 focus-visible:opacity-100 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+            >
+              <Table2 className="h-3.5 w-3.5" />
+            </button>
+          )}
+          {!isFocused && onFocus && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onFocus(visual);
+              }}
+              aria-label={`Expand ${visual.title}`}
+              title="Focus mode"
+              className="rounded p-1 text-slate-400 opacity-60 transition-opacity hover:bg-slate-100 hover:text-slate-700 group-hover:opacity-100 focus-visible:opacity-100 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+            >
+              <Maximize2 className="h-3.5 w-3.5" />
+            </button>
+          )}
+          {!isReadOnly && !isFocused && (
             <button
               type="button"
               onClick={(e) => {
@@ -3371,7 +3421,7 @@ export function VisualCard({
       </div>
 
       {/* Bottom-right resize handle */}
-      {!isReadOnly && (
+      {!isReadOnly && !isFocused && (
         <button
           type="button"
           onPointerDown={handleResizePointerDown}

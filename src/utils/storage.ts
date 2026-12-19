@@ -153,6 +153,9 @@ export function normalizeReportDocument(parsed: Partial<ReportDocument>): Report
   if (Array.isArray(parsed.relationships)) doc.relationships = parsed.relationships;
   if (Array.isArray(parsed.snapshots)) doc.snapshots = parsed.snapshots;
   if (Array.isArray(parsed.metricGoals)) doc.metricGoals = parsed.metricGoals;
+  if (Array.isArray(parsed.analystHistory)) {
+    doc.analystHistory = parsed.analystHistory.slice(-40);
+  }
   if (typeof parsed.highlightOnClick === 'boolean') doc.highlightOnClick = parsed.highlightOnClick;
 
   return doc;

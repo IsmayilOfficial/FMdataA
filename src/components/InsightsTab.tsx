@@ -9,6 +9,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
+import { useLanguage } from '../context/LanguageContext';
 import {
   ColumnSchema,
   DataRow,
@@ -21,7 +22,6 @@ import {
   DetectedSalesColumns,
   detectSalesColumns,
   generateSalesInsights,
-  InsightLanguage,
 } from '../utils/salesInsights';
 
 interface InsightsTabProps {
@@ -45,7 +45,7 @@ export function InsightsTab({
   onUploadClick,
   onLoadSample,
 }: InsightsTabProps) {
-  const [lang, setLang] = useState<InsightLanguage>('az');
+  const { lang, setLang } = useLanguage();
   const [pinnedIds, setPinnedIds] = useState<Record<string, boolean>>({});
 
   const autoDetected = useMemo(

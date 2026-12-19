@@ -1,15 +1,15 @@
 import {
-  AggregationType,
-  ColumnSchema,
-  ColumnType,
-  DateGranularity,
-  MeasureDef,
-  SortMode,
-  VisualConfig,
-  VisualType,
+  type AggregationType,
+  type ColumnSchema,
+  type ColumnType,
+  type DateGranularity,
+  type MeasureDef,
+  type SortMode,
+  type VisualConfig,
+  type VisualType,
   isNumericColumnType,
-} from '../types/bi';
-import { AnomalyMethod } from './analyticsMath';
+} from '../types/bi.ts';
+import { type AnomalyMethod } from './analyticsMath.ts';
 
 export const ALLOWED_VISUAL_TYPES: readonly VisualType[] = [
   'kpi',

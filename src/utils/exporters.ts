@@ -10,6 +10,7 @@ import {
   ReportDocument,
   VisualConfig,
 } from '../types/bi';
+import type { ExecutiveBriefSummary } from './analystClient';
 import { detectDateOrderForValues, parseDateValue, parseNumericValue } from './dataParser';
 import { getRelativeDatePresetLabel } from './relativeDates';
 import { normalizeReportDocument } from './storage';
@@ -360,8 +361,9 @@ export async function exportReportPptx(params: {
   switchToPage: (pageId: string) => void;
   getCanvasElement: () => HTMLElement | null;
   isDark: boolean;
+  executiveBrief?: ExecutiveBriefSummary | null;
 }): Promise<void> {
-  const { report, activePageId, switchToPage, getCanvasElement, isDark } = params;
+  const { report, activePageId, switchToPage, getCanvasElement, isDark, executiveBrief } = params;
   const pptx = new PptxGenJS();
   pptx.layout = 'LAYOUT_WIDE';
   pptx.author = 'Mini BI';
@@ -372,6 +374,167 @@ export async function exportReportPptx(params: {
   const mutedHex = isDark ? '94A3B8' : '64748B';
   const accentHex = '2563EB';
   const cardBg = isDark ? '#0f172a' : '#ffffff';
+  const surfaceHex = isDark ? '1E293B' : 'FFFFFF';
+  const borderHex = isDark ? '334155' : 'E2E8F0';
+
+  if (executiveBrief) {
+    const cover = pptx.addSlide();
+    cover.background = { color: bgHex };
+
+    cover.addText('EXECUTIVE BRIEF', {
+      x: 0.6,
+      y: 0.55,
+      w: 5.0,
+      h: 0.3,
+      fontSize: 10,
+      bold: true,
+      color: accentHex,
+      fontFace: 'Arial',
+    });
+
+    cover.addText(report.datasetName || 'Mini BI Report', {
+      x: 0.6,
+      y: 0.9,
+      w: 11.8,
+      h: 0.65,
+      fontSize: 28,
+      bold: true,
+      color: titleHex,
+      fontFace: 'Arial',
+    });
+
+    cover.addText(executiveBrief.headline, {
+      x: 0.6,
+      y: 1.65,
+      w: 11.8,
+      h: 0.6,
+      fontSize: 14,
+      color: mutedHex,
+      fontFace: 'Arial',
+    });
+
+    cover.addShape(pptx.ShapeType.line, {
+      x: 0.6,
+      y: 2.38,
+      w: 12.1,
+      h: 0,
+      line: { color: accentHex, width: 2 },
+    });
+
+    const cardCount = Math.min(4, executiveBrief.metrics.length);
+    const cardGap = 0.25;
+    const cardW = cardCount > 0 ? (12.1 - cardGap * (cardCount - 1)) / cardCount : 3.0;
+    executiveBrief.metrics.slice(0, 4).forEach((m, i) => {
+      const cx = 0.6 + i * (cardW + cardGap);
+      cover.addShape(pptx.ShapeType.roundRect, {
+        x: cx,
+        y: 2.75,
+        w: cardW,
+        h: 1.55,
+        fill: { color: surfaceHex },
+        line: { color: borderHex, width: 1 },
+        rectRadius: 0.08,
+      });
+      cover.addText(m.label, {
+        x: cx + 0.2,
+        y: 2.95,
+        w: cardW - 0.4,
+        h: 0.3,
+        fontSize: 11,
+        color: mutedHex,
+      });
+      cover.addText(m.value, {
+        x: cx + 0.2,
+        y: 3.3,
+        w: cardW - 0.4,
+        h: 0.55,
+        fontSize: 24,
+        bold: true,
+        color: titleHex,
+      });
+      if (m.delta) {
+        cover.addText(m.delta, {
+          x: cx + 0.2,
+          y: 3.88,
+          w: cardW - 0.4,
+          h: 0.28,
+          fontSize: 10,
+          bold: true,
+          color: m.deltaPositive ? '059669' : 'DC2626',
+        });
+      }
+    });
+
+    const highlights: string[] = [];
+    if (executiveBrief.topDriver) {
+      highlights.push(
+        `Top driver: ${executiveBrief.topDriver.label} (${executiveBrief.topDriver.sharePct}% share · ${executiveBrief.topDriver.value})`
+      );
+    }
+    if (executiveBrief.bottomDriver) {
+      highlights.push(
+        `Lowest segment: ${executiveBrief.bottomDriver.label} (${executiveBrief.bottomDriver.sharePct}% share · ${executiveBrief.bottomDriver.value})`
+      );
+    }
+    if (executiveBrief.topCorrelation && Number.isFinite(executiveBrief.topCorrelation.r)) {
+      const sign = executiveBrief.topCorrelation.r >= 0 ? '+' : '';
+      highlights.push(
+        `Strongest correlation: ${executiveBrief.topCorrelation.pair} (r = ${sign}${executiveBrief.topCorrelation.r.toFixed(2)})`
+      );
+    }
+    if (executiveBrief.goalsSummary) {
+      highlights.push(
+        `Goals pulse: ${executiveBrief.goalsSummary.onTrackOrExceeded} of ${executiveBrief.goalsSummary.total} goals on track or exceeded`
+      );
+    }
+
+    if (highlights.length > 0) {
+      cover.addShape(pptx.ShapeType.roundRect, {
+        x: 0.6,
+        y: 4.65,
+        w: 12.1,
+        h: 1.9,
+        fill: { color: surfaceHex },
+        line: { color: borderHex, width: 1 },
+        rectRadius: 0.08,
+      });
+      cover.addText('Key Analytical Highlights', {
+        x: 0.85,
+        y: 4.82,
+        w: 8.0,
+        h: 0.3,
+        fontSize: 12,
+        bold: true,
+        color: titleHex,
+      });
+      cover.addText(
+        highlights.map((h) => ({ text: `• ${h}`, options: { breakLine: true } })),
+        {
+          x: 0.85,
+          y: 5.2,
+          w: 11.6,
+          h: 1.2,
+          fontSize: 11,
+          color: mutedHex,
+          valign: 'top',
+          paraSpaceAfter: 6,
+        }
+      );
+    }
+
+    cover.addText(
+      `Generated by Mini BI · ${report.pages.length} page${report.pages.length === 1 ? '' : 's'} · ${new Date().toLocaleDateString()}`,
+      {
+        x: 0.6,
+        y: 6.95,
+        w: 12.1,
+        h: 0.25,
+        fontSize: 9,
+        color: mutedHex,
+        align: 'right',
+      }
+    );
+  }
 
   try {
     for (let idx = 0; idx < report.pages.length; idx++) {
@@ -554,7 +717,9 @@ export async function exportCanvasPng(
 export async function exportCanvasPdf(
   element: HTMLElement,
   pageName: string,
-  isDark: boolean
+  isDark: boolean,
+  executiveBrief?: ExecutiveBriefSummary | null,
+  datasetName?: string
 ): Promise<void> {
   const dataUrl = await toPng(element, {
     pixelRatio: 2,
@@ -563,8 +728,8 @@ export async function exportCanvasPdf(
   });
 
   const rect = element.getBoundingClientRect();
-  const width = Math.max(rect.width, 400);
-  const height = Math.max(rect.height, 300);
+  const width = Math.max(rect.width, 600);
+  const height = Math.max(rect.height, 400);
   const orientation = width >= height ? 'landscape' : 'portrait';
 
   const pdf = new jsPDF({
@@ -572,6 +737,109 @@ export async function exportCanvasPdf(
     unit: 'px',
     format: [width, height],
   });
+
+  if (executiveBrief) {
+    // Cover summary page
+    pdf.setFillColor(isDark ? 15 : 248, isDark ? 23 : 250, isDark ? 42 : 252);
+    pdf.rect(0, 0, width, height, 'F');
+
+    const pad = Math.max(32, width * 0.05);
+    pdf.setTextColor(37, 99, 235);
+    pdf.setFontSize(11);
+    pdf.text('EXECUTIVE BRIEF', pad, pad + 10);
+
+    pdf.setTextColor(isDark ? 248 : 15, isDark ? 250 : 23, isDark ? 252 : 42);
+    pdf.setFontSize(26);
+    pdf.text(`${datasetName || pageName}`, pad, pad + 40);
+
+    pdf.setTextColor(isDark ? 148 : 100, isDark ? 163 : 116, isDark ? 184 : 139);
+    pdf.setFontSize(12);
+    const wrappedHeadline = pdf.splitTextToSize(executiveBrief.headline, width - pad * 2);
+    pdf.text(wrappedHeadline, pad, pad + 64);
+
+    // Accent divider
+    pdf.setDrawColor(37, 99, 235);
+    pdf.setLineWidth(1.5);
+    pdf.line(pad, pad + 92, width - pad, pad + 92);
+
+    // KPI metric cards row
+    const metrics = executiveBrief.metrics.slice(0, 4);
+    if (metrics.length > 0) {
+      const gap = 16;
+      const cardW = (width - pad * 2 - gap * (metrics.length - 1)) / metrics.length;
+      const cardY = pad + 114;
+      const cardH = 82;
+      metrics.forEach((m, idx) => {
+        const cx = pad + idx * (cardW + gap);
+        pdf.setFillColor(isDark ? 30 : 255, isDark ? 41 : 255, isDark ? 59 : 255);
+        pdf.setDrawColor(isDark ? 51 : 226, isDark ? 65 : 232, isDark ? 85 : 240);
+        pdf.roundedRect(cx, cardY, cardW, cardH, 6, 6, 'FD');
+
+        pdf.setTextColor(isDark ? 148 : 100, isDark ? 163 : 116, isDark ? 184 : 139);
+        pdf.setFontSize(10);
+        pdf.text(m.label, cx + 14, cardY + 22);
+
+        pdf.setTextColor(isDark ? 248 : 15, isDark ? 250 : 23, isDark ? 252 : 42);
+        pdf.setFontSize(20);
+        pdf.text(m.value, cx + 14, cardY + 50);
+
+        if (m.delta) {
+          pdf.setTextColor(m.deltaPositive ? 5 : 220, m.deltaPositive ? 150 : 38, m.deltaPositive ? 105 : 38);
+          pdf.setFontSize(9.5);
+          pdf.text(m.delta, cx + 14, cardY + 68);
+        }
+      });
+    }
+
+    // Key highlights block
+    const lines: string[] = [];
+    if (executiveBrief.topDriver) {
+      lines.push(
+        `Top driver: ${executiveBrief.topDriver.label} (${executiveBrief.topDriver.sharePct}% share)`
+      );
+    }
+    if (executiveBrief.bottomDriver) {
+      lines.push(
+        `Lowest segment: ${executiveBrief.bottomDriver.label} (${executiveBrief.bottomDriver.sharePct}% share)`
+      );
+    }
+    if (executiveBrief.topCorrelation && Number.isFinite(executiveBrief.topCorrelation.r)) {
+      const sign = executiveBrief.topCorrelation.r >= 0 ? '+' : '';
+      lines.push(
+        `Strongest correlation: ${executiveBrief.topCorrelation.pair} (r = ${sign}${executiveBrief.topCorrelation.r.toFixed(2)})`
+      );
+    }
+    if (executiveBrief.goalsSummary) {
+      lines.push(
+        `Goals pulse: ${executiveBrief.goalsSummary.onTrackOrExceeded}/${executiveBrief.goalsSummary.total} goals on track or exceeded`
+      );
+    }
+
+    if (lines.length > 0) {
+      let yCursor = pad + 230;
+      pdf.setTextColor(isDark ? 248 : 15, isDark ? 250 : 23, isDark ? 252 : 42);
+      pdf.setFontSize(13);
+      pdf.text('Key Highlights', pad, yCursor);
+      yCursor += 22;
+
+      pdf.setTextColor(isDark ? 203 : 71, isDark ? 213 : 85, isDark ? 225 : 105);
+      pdf.setFontSize(11);
+      for (const line of lines) {
+        pdf.text(`•  ${line}`, pad, yCursor);
+        yCursor += 20;
+      }
+    }
+
+    pdf.setTextColor(isDark ? 148 : 100, isDark ? 163 : 116, isDark ? 184 : 139);
+    pdf.setFontSize(9);
+    pdf.text(
+      `Mini BI · ${pageName} · ${new Date().toLocaleDateString()}`,
+      pad,
+      height - 24
+    );
+
+    pdf.addPage([width, height], orientation);
+  }
 
   pdf.addImage(dataUrl, 'PNG', 0, 0, width, height);
   pdf.save(`${sanitizeFileSlug(pageName)}.pdf`);

@@ -5,6 +5,7 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
+import { useLanguage } from '../context/LanguageContext';
 import { ColumnSchema, DataRow, MeasureDef, VisualConfig } from '../types/bi';
 import {
   DashboardTemplateId,
@@ -66,6 +67,7 @@ export function DashboardGeneratorModal({
   onClose,
   onGenerate,
 }: DashboardGeneratorModalProps) {
+  const { t } = useLanguage();
   const detectedRoles = useMemo(() => detectSemanticRoles(columns, rows), [columns, rows]);
   const [mapping, setMapping] = useState<SemanticRoleMapping>(detectedRoles);
   const [selectedTemplateId, setSelectedTemplateId] = useState<DashboardTemplateId>('sales');
@@ -148,18 +150,20 @@ export function DashboardGeneratorModal({
             </div>
             <div>
               <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
-                Intelligent Dashboard Generator
+                {t('Intelligent Dashboard Generator', 'Ağıllı Panel Generatoru')}
               </h2>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Choose a business template, confirm column mappings, and generate visuals backed by
-                your actual schema.
+                {t(
+                  'Choose a business template, confirm column mappings, and generate visuals backed by your actual schema.',
+                  'Biznes şablonu seçin, sütun uyğunluğunu təsdiqləyin və faktiki sxeminizə əsaslanan vizuallar yaradın.'
+                )}
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close generator"
+            aria-label={t('Close generator', 'Generatoru bağla')}
             className="rounded-md p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
           >
             <X className="h-4 w-4" />
@@ -171,7 +175,7 @@ export function DashboardGeneratorModal({
           {/* Templates column */}
           <div className="border-b border-slate-200 p-4 lg:col-span-5 lg:border-r lg:border-b-0 dark:border-slate-800">
             <div className="mb-2.5 text-[11px] font-semibold tracking-wide text-slate-500 uppercase dark:text-slate-400">
-              Recommended templates
+              {t('Recommended templates', 'Tövsiyə edilən şablonlar')}
             </div>
             <div className="flex flex-col gap-2">
               {rankedTemplates.map(({ template, score, matchedRoles, visualCountPreview }) => {

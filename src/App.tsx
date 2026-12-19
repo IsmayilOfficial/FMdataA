@@ -6,6 +6,8 @@ import { AskDataBar } from './components/AskDataBar';
 import { DashboardGeneratorModal } from './components/DashboardGeneratorModal';
 import { DataPreviewModal } from './components/DataPreviewModal';
 import { DataTab } from './components/DataTab';
+import { DrillThroughModal } from './components/DrillThroughModal';
+import { ExecutiveBriefBanner } from './components/ExecutiveBriefBanner';
 import { FieldsPanel } from './components/FieldsPanel';
 import { FilterBar } from './components/FilterBar';
 import { GoalsTab } from './components/GoalsTab';
@@ -25,6 +27,7 @@ import { VisualCard } from './components/VisualCard';
 import { WorkspaceCloudModal } from './components/WorkspaceCloudModal';
 import {
   ActiveFilter,
+  AnalystHistoryTurn,
   CalculatedColumnDef,
   CleaningStep,
   ColumnNumberFormat,
@@ -46,6 +49,7 @@ import {
   VisualType,
   isNumericColumnType,
 } from './types/bi';
+import { LanguageProvider } from './context/LanguageContext';
 import { RechartsThemeProvider } from './context/RechartsThemeContext';
 import {
   computeKpiValue,
@@ -53,6 +57,7 @@ import {
   filterRows,
   formatMetricValue,
 } from './utils/aggregator';
+import { computeExecutiveBrief } from './utils/analystClient';
 import { computeTrendRegression } from './utils/analyticsMath';
 import { AuthUser, fetchSharedReport, logoutSession } from './utils/cloudApiClient';
 import { dataEngineClient } from './utils/dataEngineClient';
@@ -97,6 +102,8 @@ import {
 const THEME_STORAGE_KEY = 'mini_bi_theme_v1';
 const PALETTE_STORAGE_KEY = 'mini_bi_palette_v1';
 const ZOOM_STORAGE_KEY = 'mini_bi_zoom_v1';
+const FIELDS_COLLAPSED_STORAGE_KEY = 'mini_bi_fields_collapsed_v1';
+const SETTINGS_COLLAPSED_STORAGE_KEY = 'mini_bi_settings_collapsed_v1';
 const WORKER_FILTER_THRESHOLD = 5_000;
 
 function loadInitialTheme(): boolean {
@@ -187,6 +194,29 @@ export default function App() {
   const [snapshotsDrawerOpen, setSnapshotsDrawerOpen] = useState(false);
   const [generatorModalOpen, setGeneratorModalOpen] = useState(false);
   const [analystDrawerOpen, setAnalystDrawerOpen] = useState(false);
+  const [analystPendingQuestion, setAnalystPendingQuestion] = useState<{
+    text: string;
+    nonce: number;
+  } | null>(null);
+  const [focusedVisual, setFocusedVisual] = useState<VisualConfig | null>(null);
+  const [drillVisual, setDrillVisual] = useState<VisualConfig | null>(null);
+  const [fieldsCollapsed, setFieldsCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(FIELDS_COLLAPSED_STORAGE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [settingsCollapsed, setSettingsCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(SETTINGS_COLLAPSED_STORAGE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [dataTabRequestedView, setDataTabRequestedView] = useState<
+    { view: 'grid' | 'health'; nonce: number } | undefined
+  >(undefined);
   const [sharedView, setSharedView] = useState<{
     token: string;
     title: string;
@@ -514,6 +544,58 @@ export default function App() {
   const filteredRowCount = filteredRowsList.length;
 
   const hasData = activeColumns.length > 0 && activeRows.length > 0;
+
+  const executiveBrief = useMemo(
+    () =>
+      hasData
+        ? computeExecutiveBrief({
+            datasetName: activeDatasetName,
+            columns: activeColumns,
+            rows: filteredRowsList,
+            goals: report.metricGoals ?? [],
+            columnFormats: report.columnFormats,
+          })
+        : null,
+    [hasData, activeDatasetName, activeColumns, filteredRowsList, report.metricGoals, report.columnFormats]
+  );
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(FIELDS_COLLAPSED_STORAGE_KEY, String(fieldsCollapsed));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [fieldsCollapsed]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SETTINGS_COLLAPSED_STORAGE_KEY, String(settingsCollapsed));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [settingsCollapsed]);
+
+  useEffect(() => {
+    if (!focusedVisual) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setFocusedVisual(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [focusedVisual]);
+
+  const activeFocusedVisual = useMemo(() => {
+    if (!focusedVisual) return null;
+    return activePage.visuals.find((v) => v.id === focusedVisual.id) ?? focusedVisual;
+  }, [focusedVisual, activePage.visuals]);
+
+  const handleExplainChart = (visual: VisualConfig) => {
+    const metricLabel = visual.valueField || 'records';
+    const categoryLabel = visual.categoryField ? ` by ${visual.categoryField}` : '';
+    const text = `Explain the "${visual.title}" (${visual.type} chart showing ${visual.aggregation} of ${metricLabel}${categoryLabel}). Highlight key drivers, outliers, and actionable takeaways.`;
+    setAnalystPendingQuestion({ text, nonce: Date.now() });
+    setAnalystDrawerOpen(true);
+  };
 
   const highlightOnClick = report.highlightOnClick ?? true;
 
@@ -2486,6 +2568,7 @@ export default function App() {
         },
         getCanvasElement: () => canvasGridRef.current,
         isDark,
+        executiveBrief,
       });
     } catch {
       setErrorMessage('Could not export the report to PowerPoint (.pptx).');
@@ -2512,7 +2595,13 @@ export default function App() {
     setErrorMessage(null);
     setIsExporting(true);
     try {
-      await exportCanvasPdf(canvasGridRef.current, activePage.name, isDark);
+      await exportCanvasPdf(
+        canvasGridRef.current,
+        activePage.name,
+        isDark,
+        executiveBrief,
+        activeDatasetName
+      );
     } catch {
       setErrorMessage('Could not export this page as a PDF.');
     } finally {
@@ -2660,7 +2749,15 @@ export default function App() {
     }
   };
 
+  const handleAnalystHistoryChange = (turns: AnalystHistoryTurn[]) => {
+    setReport((prev) => ({
+      ...prev,
+      analystHistory: turns.slice(-40),
+    }));
+  };
+
   return (
+    <LanguageProvider>
     <RechartsThemeProvider
       schemeId={colorSchemeId}
       isDark={isDark}
@@ -2829,6 +2926,8 @@ export default function App() {
           columnFormats={report.columnFormats ?? {}}
           columnDescriptions={report.columnDescriptions ?? {}}
           isReadOnly={isReadOnly}
+          isCollapsed={fieldsCollapsed}
+          onToggleCollapse={() => setFieldsCollapsed((prev) => !prev)}
           onUpdateColumnDescription={handleUpdateColumnDescription}
           onQuickAddField={handleQuickAddField}
           onQuickAddMeasure={handleQuickAddMeasure}
@@ -2853,6 +2952,7 @@ export default function App() {
             onReplaceValues={handleReplaceValues}
             onUploadClick={() => dataFileInputRef.current?.click()}
             onLoadSample={handleLoadSample}
+            requestedView={dataTabRequestedView}
           />
         ) : !isReadOnly && activeTab === 'model' ? (
           <ModelTab
@@ -2975,7 +3075,24 @@ export default function App() {
                       </div>
                     </div>
                   </div>
-                ) : activePage.visuals.length === 0 ? (
+                ) : (
+                  <>
+                    <ExecutiveBriefBanner
+                      datasetName={activeDatasetName}
+                      columns={activeColumns}
+                      rows={filteredRowsList}
+                      goals={report.metricGoals ?? []}
+                      columnFormats={report.columnFormats}
+                      isReadOnly={isReadOnly}
+                      onOpenAnalyst={() => setAnalystDrawerOpen(true)}
+                      onOpenTemplates={() => setGeneratorModalOpen(true)}
+                      onOpenHealth={() => {
+                        setDataTabRequestedView({ view: 'health', nonce: Date.now() });
+                        setActiveTab('data');
+                      }}
+                      onOpenGoals={() => setActiveTab('goals')}
+                    />
+                    {activePage.visuals.length === 0 ? (
                   <div className="flex h-full min-h-[340px] items-center justify-center">
                     <div className="max-w-sm rounded-xl border border-dashed border-slate-300 bg-white/80 p-7 text-center dark:border-slate-700 dark:bg-slate-900/60">
                       <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
@@ -2998,7 +3115,7 @@ export default function App() {
                       )}
                     </div>
                   </div>
-                ) : (
+                    ) : (
                   <div
                     style={
                       zoomScale !== 1 && gridHeight > 0
@@ -3075,6 +3192,9 @@ export default function App() {
                             onUpdate={handleUpdateVisual}
                             onMoveOrder={handleMoveVisualOrder}
                             onRemove={handleRemoveVisual}
+                            onFocus={setFocusedVisual}
+                            onInspectRows={setDrillVisual}
+                            onExplainChart={isReadOnly ? undefined : handleExplainChart}
                             onToggleFilter={handleToggleFilter}
                             onClearVisualFilter={handleClearVisualFilter}
                             onDragStartCard={handleDragStartCard}
@@ -3092,6 +3212,8 @@ export default function App() {
                       </div>
                     </div>
                   </div>
+                    )}
+                  </>
                 )}
               </main>
 
@@ -3101,6 +3223,8 @@ export default function App() {
                   columns={activeColumns}
                   measures={activeMeasures}
                   columnFormats={report.columnFormats ?? {}}
+                  isCollapsed={settingsCollapsed}
+                  onToggleCollapse={() => setSettingsCollapsed((prev) => !prev)}
                   onUpdateColumnFormat={handleUpdateColumnFormat}
                   onUpdateVisual={handleUpdateVisual}
                   onQuickCreateVisual={handleQuickCreateVisual}
@@ -3256,16 +3380,103 @@ export default function App() {
         datasetName={activeDatasetName}
         columns={activeColumns}
         measures={activeMeasures}
+        goals={report.metricGoals ?? []}
+        columnFormats={report.columnFormats}
+        historyTurns={report.analystHistory ?? []}
+        onHistoryChange={handleAnalystHistoryChange}
         filteredRows={filteredRowsList}
         totalRowCount={activeRows.length}
         filters={activePageFilters}
+        pendingQuestion={analystPendingQuestion}
         onClose={() => setAnalystDrawerOpen(false)}
         onAddVisual={(visual) => {
           handleAddVisual(visual);
           setActiveTab('report');
         }}
       />
+
+      {drillVisual && (
+        <DrillThroughModal
+          visual={drillVisual}
+          columns={activeColumns}
+          rows={filteredRowsList}
+          onClose={() => setDrillVisual(null)}
+        />
+      )}
+
+      {activeFocusedVisual && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs md:p-8"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setFocusedVisual(null);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Focus mode: ${activeFocusedVisual.title}`}
+            className="flex max-h-full w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900"
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3 dark:border-slate-800">
+              <div className="min-w-0">
+                <h2 className="font-display truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  {activeFocusedVisual.title}
+                </h2>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Focus mode · Press Esc to exit
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setFocusedVisual(null)}
+                aria-label="Exit focus mode"
+                className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+              >
+                <span className="inline-flex items-center gap-1">
+                  <X className="h-3.5 w-3.5" />
+                  Close
+                </span>
+              </button>
+            </div>
+            <div className="flex-1 overflow-auto p-4">
+              <VisualCard
+                visual={{
+                  ...activeFocusedVisual,
+                  colSpan: 12,
+                  height: Math.max(460, Math.min(640, (typeof window !== 'undefined' ? window.innerHeight : 800) - 220)),
+                }}
+                datasetKey={activeDatasetKey}
+                columns={activeColumns}
+                measures={activeMeasures}
+                rows={activeRows}
+                filters={activePageFilters}
+                columnFormats={report.columnFormats ?? {}}
+                slicerVisualIds={slicerVisualIds}
+                isSelected={false}
+                isDark={isDark}
+                isReadOnly={isReadOnly}
+                isFocused
+                highlightOnClick={highlightOnClick}
+                gridContainerWidth={Math.min(1100, (typeof window !== 'undefined' ? window.innerWidth : 1200) - 96)}
+                zoomScale={1}
+                onSelect={() => {}}
+                onUpdate={handleUpdateVisual}
+                onRemove={handleRemoveVisual}
+                onInspectRows={setDrillVisual}
+                onExplainChart={isReadOnly ? undefined : handleExplainChart}
+                onToggleFilter={handleToggleFilter}
+                onClearVisualFilter={handleClearVisualFilter}
+                onDragStartCard={() => {}}
+                onDropOnCard={() => {}}
+                isDragTarget={false}
+                onDragEnterCard={() => {}}
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
     </RechartsThemeProvider>
+    </LanguageProvider>
   );
 }

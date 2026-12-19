@@ -367,6 +367,41 @@ export interface MetricGoalDef {
   createdAt: string;
 }
 
+export interface AnalystHistoryTurn {
+  id: string;
+  role: 'user' | 'assistant';
+  question?: string;
+  response?: {
+    answer: string;
+    evidence: Array<{
+      label: string;
+      value: string;
+      detail: string;
+      source: 'verified_calculation' | 'estimate';
+    }>;
+    drivers?: Array<{
+      label: string;
+      impact: string;
+      direction: 'positive' | 'negative' | 'neutral';
+    }>;
+    correlations?: Array<{
+      pair: string;
+      r: string;
+      interpretation: string;
+    }>;
+    calculationNote: string;
+    recommendations: string[];
+    followUpQuestions: string[];
+    insufficientData: boolean;
+    visualPlan?: {
+      visualConfig: Omit<VisualConfig, 'id'>;
+      explanation: string;
+    };
+  };
+  error?: string;
+  timestamp: string;
+}
+
 export interface ReportDocument {
   version: number;
   datasetName: string;
@@ -385,6 +420,7 @@ export interface ReportDocument {
   columnFormats?: Record<string, ColumnNumberFormat>;
   columnDescriptions?: Record<string, string>;
   metricGoals?: MetricGoalDef[];
+  analystHistory?: AnalystHistoryTurn[];
   highlightOnClick?: boolean;
 }
 

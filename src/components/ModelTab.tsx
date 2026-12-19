@@ -31,6 +31,7 @@ import {
 } from '../utils/expressionParser';
 import { FieldIcon } from './FieldIcon';
 import { JoinMergeModal, ModelDatasetOption } from './JoinMergeModal';
+import { ModelDiagram } from './ModelDiagram';
 
 export interface ModelPageEntry extends ModelDatasetOption {
   calculatedColumns: CalculatedColumnDef[];
@@ -392,7 +393,15 @@ export function ModelTab({
       </div>
 
       <div className="scrollbar-thin flex-1 overflow-y-auto p-5">
-        <div className="mx-auto grid max-w-7xl grid-cols-1 gap-5 xl:grid-cols-12">
+        <div className="mx-auto max-w-7xl space-y-5">
+          <ModelDiagram
+            datasets={datasets}
+            relationships={relationships}
+            selectedPageId={resolvedTargetDataset?.pageId ?? ''}
+            onSelectDataset={setTargetPageId}
+            onRemoveRelationship={onRemoveRelationship}
+          />
+          <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
           {/* Left column: Datasets diagram + Relationships */}
           <div className="space-y-5 xl:col-span-6">
             {/* Page dataset schema cards */}
@@ -1027,6 +1036,7 @@ export function ModelTab({
                 </div>
               )}
             </section>
+          </div>
           </div>
         </div>
       </div>

@@ -1,6 +1,6 @@
 import Papa from 'papaparse';
 import * as XLSX from 'xlsx';
-import { CellValue, ColumnSchema, ColumnType, DataRow, ParseProgress } from '../types/bi';
+import type { CellValue, ColumnSchema, ColumnType, DataRow, ParseProgress } from '../types/bi.ts';
 
 export interface ParsedDatasetResult {
   datasetName: string;

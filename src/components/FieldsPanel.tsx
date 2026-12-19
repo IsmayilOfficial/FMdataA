@@ -1,5 +1,6 @@
-import { BookOpen, Check, ListFilter, Pencil, Plus, RotateCcw, Search, Sigma, X } from 'lucide-react';
+import { BookOpen, Check, ListFilter, PanelLeftClose, PanelLeftOpen, Pencil, Plus, RotateCcw, Search, Sigma, X } from 'lucide-react';
 import { useMemo, useState } from 'react';
+import { useLanguage } from '../context/LanguageContext';
 import { ColumnNumberFormat, ColumnSchema, DataRow, MeasureDef } from '../types/bi';
 import { buildDataDictionary } from '../utils/dataDictionary';
 import { FieldIcon } from './FieldIcon';
@@ -15,6 +16,8 @@ interface FieldsPanelProps {
   columnFormats?: Record<string, ColumnNumberFormat>;
   columnDescriptions?: Record<string, string>;
   isReadOnly?: boolean;
+  isCollapsed?: boolean;
+  onToggleCollapse?: () => void;
   onUpdateColumnDescription?: (columnName: string, description: string | null) => void;
   onQuickAddField: (column: ColumnSchema) => void;
   onQuickAddMeasure?: (measure: MeasureDef) => void;
@@ -31,12 +34,15 @@ export function FieldsPanel({
   columnFormats = {},
   columnDescriptions = {},
   isReadOnly = false,
+  isCollapsed = false,
+  onToggleCollapse,
   onUpdateColumnDescription,
   onQuickAddField,
   onQuickAddMeasure,
   onUploadClick,
   onLoadSample,
 }: FieldsPanelProps) {
+  const { t } = useLanguage();
   const [activeTab, setActiveTab] = useState<FieldsPanelTab>('fields');
   const [query, setQuery] = useState('');
   const [editingFieldName, setEditingFieldName] = useState<string | null>(null);
@@ -102,6 +108,30 @@ export function FieldsPanel({
     setDraftDescription('');
   };
 
+  if (isCollapsed) {
+    return (
+      <aside
+        aria-label={t('Data fields (collapsed)', 'Məlumat sahələri (yığılı)')}
+        className="hidden w-10 shrink-0 flex-col items-center border-r border-slate-200 bg-white py-3 md:flex dark:border-slate-800 dark:bg-slate-900"
+      >
+        <button
+          type="button"
+          onClick={onToggleCollapse}
+          title={t('Expand Fields panel', 'Sahələr panelini aç')}
+          aria-label={t('Expand Fields panel', 'Sahələr panelini aç')}
+          className="rounded-md p-1.5 text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+        >
+          <PanelLeftOpen className="h-4 w-4" />
+        </button>
+        <span
+          className="mt-4 text-[11px] font-semibold tracking-wider text-slate-400 uppercase [writing-mode:vertical-rl] dark:text-slate-500"
+        >
+          {t('Fields', 'Sahələr')}
+        </span>
+      </aside>
+    );
+  }
+
   return (
     <aside
       aria-label="Data fields"
@@ -110,13 +140,26 @@ export function FieldsPanel({
       <div className="border-b border-slate-200 px-4 py-3 dark:border-slate-800">
         <div className="flex items-center justify-between gap-2">
           <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
-            Fields
+            {t('Fields', 'Sahələr')}
           </h2>
-          {columns.length > 0 && (
-            <span className="text-xs text-slate-500 tabular-nums dark:text-slate-400">
-              {columns.length + measures.length}
-            </span>
-          )}
+          <div className="flex items-center gap-1.5">
+            {columns.length > 0 && (
+              <span className="text-xs text-slate-500 tabular-nums dark:text-slate-400">
+                {columns.length + measures.length}
+              </span>
+            )}
+            {onToggleCollapse && (
+              <button
+                type="button"
+                onClick={onToggleCollapse}
+                title={t('Collapse Fields panel', 'Sahələr panelini yığ')}
+                aria-label={t('Collapse Fields panel', 'Sahələr panelini yığ')}
+                className="rounded p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+              >
+                <PanelLeftClose className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
         </div>
         {columns.length > 0 ? (
           <p className="mt-0.5 truncate text-xs text-slate-500 dark:text-slate-400" title={datasetName}>
