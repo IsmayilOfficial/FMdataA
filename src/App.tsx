@@ -1,8 +1,33 @@
-import { AlertCircle, BarChart3, FileSpreadsheet, Lock, Plus, Upload, X } from 'lucide-react';
+import {
+  AlertCircle,
+  BarChart3,
+  Database,
+  Download,
+  FileSpreadsheet,
+  GitBranch,
+  LayoutDashboard,
+  LayoutGrid,
+  Lightbulb,
+  Lock,
+  Moon,
+  PanelLeft,
+  PanelRight,
+  Play,
+  Plus,
+  Presentation,
+  Redo2,
+  Sparkles,
+  Sun,
+  Target,
+  Undo2,
+  Upload,
+  X,
+} from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AddVisualModal } from './components/AddVisualModal';
 import { AnalystDrawer } from './components/AnalystDrawer';
 import { AskDataBar } from './components/AskDataBar';
+import { CommandPaletteItem, CommandPaletteModal } from './components/CommandPaletteModal';
 import { DashboardGeneratorModal } from './components/DashboardGeneratorModal';
 import { DataPreviewModal } from './components/DataPreviewModal';
 import { DataTab } from './components/DataTab';
@@ -14,6 +39,7 @@ import { GoalsTab } from './components/GoalsTab';
 import { InsightsTab } from './components/InsightsTab';
 import { ModelPageEntry, ModelTab } from './components/ModelTab';
 import { PageTabs } from './components/PageTabs';
+import { PresentationMode } from './components/PresentationMode';
 import { SettingsPanel } from './components/SettingsPanel';
 import { SnapshotsDrawer } from './components/SnapshotsDrawer';
 import {
@@ -200,6 +226,8 @@ export default function App() {
   } | null>(null);
   const [focusedVisual, setFocusedVisual] = useState<VisualConfig | null>(null);
   const [drillVisual, setDrillVisual] = useState<VisualConfig | null>(null);
+  const [presentationOpen, setPresentationOpen] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [fieldsCollapsed, setFieldsCollapsed] = useState<boolean>(() => {
     try {
       return localStorage.getItem(FIELDS_COLLAPSED_STORAGE_KEY) === 'true';
@@ -583,6 +611,18 @@ export default function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [focusedVisual]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        if (presentationOpen) setPresentationOpen(false);
+        setCommandPaletteOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [presentationOpen]);
 
   const activeFocusedVisual = useMemo(() => {
     if (!focusedVisual) return null;
@@ -2756,6 +2796,299 @@ export default function App() {
     }));
   };
 
+  const commandPaletteItems = useMemo<CommandPaletteItem[]>(() => {
+    const list: CommandPaletteItem[] = [];
+
+    // Navigation
+    list.push({
+      id: 'nav-report',
+      group: 'Navigation',
+      label: 'Go to Report',
+      description: 'Interactive dashboard canvas',
+      keywords: 'dashboard canvas home charts',
+      icon: <BarChart3 className="h-4 w-4" />,
+      onSelect: () => setActiveTab('report'),
+    });
+    if (!isReadOnly) {
+      list.push(
+        {
+          id: 'nav-data',
+          group: 'Navigation',
+          label: 'Go to Data',
+          description: 'Grid preview, cleaning pipeline, and Data Health',
+          keywords: 'table spreadsheet health clean',
+          icon: <Database className="h-4 w-4" />,
+          onSelect: () => setActiveTab('data'),
+        },
+        {
+          id: 'nav-model',
+          group: 'Navigation',
+          label: 'Go to Model',
+          description: 'Schema diagram, joins, calculated columns, and measures',
+          keywords: 'schema er diagram relationship join formula',
+          icon: <GitBranch className="h-4 w-4" />,
+          onSelect: () => setActiveTab('model'),
+        }
+      );
+    }
+    list.push(
+      {
+        id: 'nav-goals',
+        group: 'Navigation',
+        label: 'Go to Goals',
+        description: 'Metric targets and attainment tracking',
+        keywords: 'kpi targets okr budget reference line',
+        icon: <Target className="h-4 w-4" />,
+        onSelect: () => setActiveTab('goals'),
+      },
+      {
+        id: 'nav-insights',
+        group: 'Navigation',
+        label: 'Go to Insights',
+        description: 'Automated trend summaries and anomalies',
+        keywords: 'ai summary anomaly trends',
+        icon: <Lightbulb className="h-4 w-4" />,
+        onSelect: () => setActiveTab('insights'),
+      }
+    );
+
+    // Quick actions
+    if (hasData) {
+      list.push({
+        id: 'act-present',
+        group: 'Actions',
+        label: 'Start Presentation Mode',
+        description: 'Full-screen slideshow with page cycling',
+        keywords: 'present slideshow executive fullscreen tv',
+        icon: <Play className="h-4 w-4" />,
+        onSelect: () => {
+          setActiveTab('report');
+          setPresentationOpen(true);
+        },
+      });
+    }
+    if (!isReadOnly && hasData) {
+      list.push(
+        {
+          id: 'act-add-visual',
+          group: 'Actions',
+          label: 'Add visual',
+          description: 'Create a chart, KPI card, table, or slicer',
+          keywords: 'new chart graph card kpi',
+          icon: <Plus className="h-4 w-4" />,
+          onSelect: () => {
+            setActiveTab('report');
+            setAddModalConfig({ open: true });
+          },
+        },
+        {
+          id: 'act-analyst',
+          group: 'Actions',
+          label: 'Open AI Business Analyst',
+          description: 'Ask questions about your active dataset and goals',
+          keywords: 'ai chat explain insights assistant',
+          icon: <Sparkles className="h-4 w-4" />,
+          onSelect: () => setAnalystDrawerOpen(true),
+        },
+        {
+          id: 'act-templates',
+          group: 'Actions',
+          label: 'Generate dashboard from template',
+          description: 'Auto-build a curated executive layout',
+          keywords: 'template generator auto build',
+          icon: <LayoutDashboard className="h-4 w-4" />,
+          onSelect: () => setGeneratorModalOpen(true),
+        },
+        {
+          id: 'act-autolayout',
+          group: 'Actions',
+          label: 'Auto-layout visuals',
+          description: 'Snap all visuals on this page cleanly',
+          keywords: 'align grid arrange snap',
+          icon: <LayoutGrid className="h-4 w-4" />,
+          onSelect: handleAutoLayout,
+        }
+      );
+    }
+    if (!isReadOnly && undoHistory.past.length > 0) {
+      list.push({
+        id: 'act-undo',
+        group: 'Actions',
+        label: 'Undo',
+        shortcut: 'Ctrl+Z',
+        icon: <Undo2 className="h-4 w-4" />,
+        onSelect: handleUndo,
+      });
+    }
+    if (!isReadOnly && undoHistory.future.length > 0) {
+      list.push({
+        id: 'act-redo',
+        group: 'Actions',
+        label: 'Redo',
+        shortcut: 'Ctrl+Y',
+        icon: <Redo2 className="h-4 w-4" />,
+        onSelect: handleRedo,
+      });
+    }
+    list.push(
+      {
+        id: 'act-theme',
+        group: 'Actions',
+        label: isDark ? 'Switch to light theme' : 'Switch to dark theme',
+        keywords: 'dark light mode appearance',
+        icon: isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />,
+        onSelect: () => setIsDark((d) => !d),
+      },
+      {
+        id: 'act-fields-sidebar',
+        group: 'Actions',
+        label: fieldsCollapsed ? 'Expand Fields sidebar' : 'Collapse Fields sidebar',
+        keywords: 'panel hide show fields',
+        icon: <PanelLeft className="h-4 w-4" />,
+        onSelect: () => setFieldsCollapsed((prev) => !prev),
+      }
+    );
+    if (!isReadOnly) {
+      list.push(
+        {
+          id: 'act-settings-sidebar',
+          group: 'Actions',
+          label: settingsCollapsed ? 'Expand Settings sidebar' : 'Collapse Settings sidebar',
+          keywords: 'panel hide show settings inspector',
+          icon: <PanelRight className="h-4 w-4" />,
+          onSelect: () => setSettingsCollapsed((prev) => !prev),
+        },
+        {
+          id: 'act-upload',
+          group: 'Actions',
+          label: 'Upload CSV or Excel file',
+          keywords: 'import file data load',
+          icon: <Upload className="h-4 w-4" />,
+          onSelect: () => dataFileInputRef.current?.click(),
+        },
+        {
+          id: 'act-sample',
+          group: 'Actions',
+          label: 'Load sample dataset',
+          keywords: 'demo example sales data',
+          icon: <FileSpreadsheet className="h-4 w-4" />,
+          onSelect: handleLoadSample,
+        }
+      );
+    }
+    if (hasData) {
+      list.push(
+        {
+          id: 'act-export-pptx',
+          group: 'Exports',
+          label: 'Export slides (.pptx)',
+          description: 'Includes Executive Brief cover slide',
+          keywords: 'powerpoint deck presentation',
+          icon: <Presentation className="h-4 w-4" />,
+          onSelect: () => {
+            setActiveTab('report');
+            void handleExportPptx();
+          },
+        },
+        {
+          id: 'act-export-pdf',
+          group: 'Exports',
+          label: 'Export page as PDF',
+          description: 'Includes Executive Brief cover page',
+          keywords: 'pdf print document',
+          icon: <Download className="h-4 w-4" />,
+          onSelect: () => {
+            setActiveTab('report');
+            void handleExportPdf();
+          },
+        },
+        {
+          id: 'act-export-xlsx',
+          group: 'Exports',
+          label: 'Export formatted Excel (.xlsx)',
+          keywords: 'excel spreadsheet workbook',
+          icon: <FileSpreadsheet className="h-4 w-4" />,
+          onSelect: () => void handleExportXlsx(),
+        },
+        {
+          id: 'act-export-csv',
+          group: 'Exports',
+          label: 'Export filtered CSV (.csv)',
+          keywords: 'csv raw data download',
+          icon: <Download className="h-4 w-4" />,
+          onSelect: handleExportCsv,
+        }
+      );
+    }
+
+    // Pages
+    report.pages.forEach((p, idx) => {
+      list.push({
+        id: `page-${p.id}`,
+        group: 'Pages',
+        label: p.name,
+        description: `Page ${idx + 1} · ${p.visuals.length} ${p.visuals.length === 1 ? 'visual' : 'visuals'}`,
+        keywords: `page slide tab ${p.name}`,
+        icon: <LayoutDashboard className="h-4 w-4" />,
+        onSelect: () => {
+          setReport((prev) => ({ ...prev, activePageId: p.id }));
+          setActiveTab('report');
+          setSelectedVisualId(null);
+        },
+      });
+    });
+
+    // Visuals across all pages
+    report.pages.forEach((p) => {
+      p.visuals.forEach((v) => {
+        list.push({
+          id: `visual-${p.id}-${v.id}`,
+          group: 'Visuals',
+          label: v.title,
+          description: `${v.type} on ${p.name}`,
+          keywords: `chart visual ${v.type} ${v.valueField ?? ''} ${v.categoryField ?? ''}`,
+          icon: <BarChart3 className="h-4 w-4" />,
+          onSelect: () => {
+            setReport((prev) => ({ ...prev, activePageId: p.id }));
+            setActiveTab('report');
+            setSelectedVisualId(v.id);
+            setFocusedVisual(v);
+          },
+        });
+      });
+    });
+
+    // Fields quick-add
+    if (!isReadOnly && hasData) {
+      activeColumns.slice(0, 25).forEach((col) => {
+        list.push({
+          id: `field-${col.id}`,
+          group: 'Fields (quick add)',
+          label: col.name,
+          description: `Add ${col.type} column to current page`,
+          keywords: `column field add ${col.type}`,
+          icon: <Plus className="h-3.5 w-3.5" />,
+          onSelect: () => {
+            setActiveTab('report');
+            handleQuickAddField(col);
+          },
+        });
+      });
+    }
+
+    return list;
+  }, [
+    isReadOnly,
+    hasData,
+    isDark,
+    fieldsCollapsed,
+    settingsCollapsed,
+    undoHistory.past.length,
+    undoHistory.future.length,
+    report.pages,
+    activeColumns,
+  ]);
+
   return (
     <LanguageProvider>
     <RechartsThemeProvider
@@ -2835,6 +3168,11 @@ export default function App() {
         onExportJson={() => exportReportJson(report)}
         onImportJsonClick={() => jsonFileInputRef.current?.click()}
         onOpenWorkspaceClick={() => setWorkspaceModalOpen(true)}
+        onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+        onOpenPresentationMode={() => {
+          setActiveTab('report');
+          setPresentationOpen(true);
+        }}
       />
 
       {sharedView && (
@@ -3181,6 +3519,7 @@ export default function App() {
                             rows={activeRows}
                             filters={activePageFilters}
                             columnFormats={report.columnFormats ?? {}}
+                            metricGoals={report.metricGoals ?? []}
                             slicerVisualIds={slicerVisualIds}
                             isSelected={selectedVisualId === visual.id}
                             isDark={isDark}
@@ -3451,6 +3790,7 @@ export default function App() {
                 rows={activeRows}
                 filters={activePageFilters}
                 columnFormats={report.columnFormats ?? {}}
+                metricGoals={report.metricGoals ?? []}
                 slicerVisualIds={slicerVisualIds}
                 isSelected={false}
                 isDark={isDark}
@@ -3475,6 +3815,38 @@ export default function App() {
           </div>
         </div>
       )}
+
+      <PresentationMode
+        open={presentationOpen}
+        reportTitle={activeDatasetName || 'Mini BI Report'}
+        pages={report.pages}
+        activePageId={activePage.id}
+        datasetKey={activeDatasetKey}
+        columns={activeColumns}
+        measures={activeMeasures}
+        rows={activeRows}
+        filters={activePageFilters}
+        columnFormats={report.columnFormats ?? {}}
+        metricGoals={report.metricGoals ?? []}
+        slicerVisualIds={slicerVisualIds}
+        executiveBrief={executiveBrief}
+        highlightOnClick={highlightOnClick}
+        isDark={isDark}
+        onSelectPage={(id) => {
+          setReport((prev) => ({ ...prev, activePageId: id }));
+          setSelectedVisualId(null);
+        }}
+        onToggleFilter={handleToggleFilter}
+        onClearVisualFilter={handleClearVisualFilter}
+        onClearAllFilters={handleClearAllFilters}
+        onClose={() => setPresentationOpen(false)}
+      />
+
+      <CommandPaletteModal
+        open={commandPaletteOpen}
+        items={commandPaletteItems}
+        onClose={() => setCommandPaletteOpen(false)}
+      />
     </div>
     </RechartsThemeProvider>
     </LanguageProvider>

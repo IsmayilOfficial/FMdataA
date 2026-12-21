@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { ColumnSchema, DataRow, MetricGoalDef } from '../../types/bi';
-import { buildGoalSummaryStats, evaluateMetricGoal } from '../metricsTargets';
+import {
+  buildGoalSummaryStats,
+  evaluateMetricGoal,
+  findMatchingGoalForVisual,
+  formatGoalTargetLabel,
+} from '../metricsTargets';
 
 describe('metricsTargets', () => {
   const columns: ColumnSchema[] = [
@@ -57,5 +62,54 @@ describe('metricsTargets', () => {
     const summary = buildGoalSummaryStats([evaluated]);
     expect(summary.total).toBe(1);
     expect(summary.atRisk).toBe(1);
+  });
+
+  it('matches goals only to compatible visuals with the same metric and aggregation', () => {
+    const goal: MetricGoalDef = {
+      id: 'g3',
+      name: 'Monthly Rev',
+      category: 'revenue',
+      metricField: 'Revenue',
+      aggregation: 'sum',
+      targetValue: 50000,
+      direction: 'higher_is_better',
+      period: 'month',
+      unit: 'currency',
+      createdAt: '2025-03-01T00:00:00Z',
+    };
+
+    expect(
+      findMatchingGoalForVisual(
+        { type: 'column', valueField: 'Revenue', aggregation: 'sum' },
+        [goal]
+      )?.id
+    ).toBe('g3');
+
+    // Different aggregation must not match (different scale)
+    expect(
+      findMatchingGoalForVisual(
+        { type: 'column', valueField: 'Revenue', aggregation: 'average' },
+        [goal]
+      )
+    ).toBeNull();
+
+    // Case-insensitive field matching works for line/bar/kpi/gauge
+    expect(
+      findMatchingGoalForVisual(
+        { type: 'line', valueField: 'revenue', aggregation: 'sum' },
+        [goal]
+      )?.id
+    ).toBe('g3');
+
+    // Incompatible visual types return null
+    expect(
+      findMatchingGoalForVisual(
+        { type: 'pie', valueField: 'Revenue', aggregation: 'sum' },
+        [goal]
+      )
+    ).toBeNull();
+
+    expect(formatGoalTargetLabel(goal)).toContain('Monthly Rev:');
+    expect(formatGoalTargetLabel(goal)).toContain('$50,000');
   });
 });

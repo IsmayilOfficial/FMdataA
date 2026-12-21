@@ -4,6 +4,7 @@ import {
   DataRow,
   MeasureDef,
   MetricGoalDef,
+  VisualConfig,
 } from '../types/bi';
 import { aggregateData, computeKpiValue, formatMetricValue } from './aggregator';
 
@@ -198,4 +199,47 @@ export function buildGoalSummaryStats(evaluated: EvaluatedMetricGoal[]) {
     atRisk: evaluated.filter((e) => e.status === 'at_risk').length,
     behind: evaluated.filter((e) => e.status === 'behind').length,
   };
+}
+
+/**
+ * Finds an active MetricGoalDef whose metricField and aggregation match the visual,
+ * ensuring target reference lines share the same mathematical unit and scale.
+ */
+export function findMatchingGoalForVisual(
+  visual: Pick<VisualConfig, 'type' | 'valueField' | 'aggregation'>,
+  goals: MetricGoalDef[]
+): MetricGoalDef | null {
+  if (!goals || goals.length === 0) return null;
+  const field = visual.valueField?.trim().toLowerCase();
+  if (!field) return null;
+  if (
+    visual.type === 'table' ||
+    visual.type === 'slicer' ||
+    visual.type === 'pie' ||
+    visual.type === 'treemap' ||
+    visual.type === 'heatmap' ||
+    visual.type === 'scatter' ||
+    visual.type === 'funnel' ||
+    visual.type === 'waterfall'
+  ) {
+    return null;
+  }
+
+  return (
+    goals.find(
+      (g) =>
+        Number.isFinite(g.targetValue) &&
+        g.metricField.trim().toLowerCase() === field &&
+        g.aggregation === visual.aggregation
+    ) ?? null
+  );
+}
+
+export function formatGoalTargetLabel(
+  goal: MetricGoalDef,
+  columnFormats?: Record<string, ColumnNumberFormat>
+): string {
+  const formatted = formatForGoal(goal.targetValue, goal, columnFormats);
+  const shortName = goal.name.trim().length > 18 ? `${goal.name.trim().slice(0, 17)}…` : goal.name.trim();
+  return shortName ? `${shortName}: ${formatted}` : `Goal: ${formatted}`;
 }

@@ -1,4 +1,4 @@
-import { Check, ChevronRight, GripVertical, Maximize2, RotateCcw, Search, Sparkles, Table2, Trash2, X } from 'lucide-react';
+import { Check, ChevronRight, GripVertical, Maximize2, RotateCcw, Search, Sparkles, Table2, Target, Trash2, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Area,
@@ -36,6 +36,7 @@ import {
   DateGranularity,
   HeatmapCellDatum,
   MeasureDef,
+  MetricGoalDef,
   ScatterPointDatum,
   TrendLineType,
   VisualConfig,
@@ -65,6 +66,7 @@ import {
 } from '../utils/chartAccessibility';
 import { dataEngineClient } from '../utils/dataEngineClient';
 import { clampColStart } from '../utils/gridSnapping';
+import { findMatchingGoalForVisual, formatGoalTargetLabel } from '../utils/metricsTargets';
 
 interface VisualCardProps {
   visual: VisualConfig;
@@ -74,6 +76,7 @@ interface VisualCardProps {
   rows: DataRow[];
   filters: ActiveFilter[];
   columnFormats?: Record<string, ColumnNumberFormat>;
+  metricGoals?: MetricGoalDef[];
   slicerVisualIds?: string[];
   isSelected: boolean;
   isDark: boolean;
@@ -573,6 +576,7 @@ export function VisualCard({
   rows,
   filters,
   columnFormats = {},
+  metricGoals = [],
   slicerVisualIds,
   isSelected,
   isDark,
@@ -878,6 +882,16 @@ export function VisualCard({
       ? 'Count'
       : `${AGGREGATION_LABELS[visual.aggregation]} of ${effectiveValueField}`;
 
+  const matchingGoal = useMemo(
+    () => (activeMeasure ? null : findMatchingGoalForVisual(visual, metricGoals)),
+    [activeMeasure, visual, metricGoals]
+  );
+  const goalTargetLabel = useMemo(
+    () => (matchingGoal ? formatGoalTargetLabel(matchingGoal, columnFormats) : null),
+    [matchingGoal, columnFormats]
+  );
+  const goalLineColor = isDark ? '#34d399' : '#059669';
+
   const activeColumnFormat = activeMeasure
     ? columnFormats[activeMeasure.name]
     : visual.aggregation === 'count'
@@ -989,10 +1003,35 @@ export function VisualCard({
                   ? 'record'
                   : 'records'}
             </span>
-            {hasSparkline && (
-              <span className="shrink-0 text-[10px] text-slate-400 dark:text-slate-500">
-                By {visual.dateGranularity}
-              </span>
+            {matchingGoal && matchingGoal.targetValue > 0 ? (
+              (() => {
+                const ratioPct = (kpiResult.value / matchingGoal.targetValue) * 100;
+                const onTarget =
+                  matchingGoal.direction === 'lower_is_better'
+                    ? kpiResult.value <= matchingGoal.targetValue
+                    : kpiResult.value >= matchingGoal.targetValue;
+                return (
+                  <span
+                    title={goalTargetLabel ?? undefined}
+                    className={`inline-flex shrink-0 items-center gap-1 font-medium ${
+                      onTarget
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : ratioPct >= 85 && matchingGoal.direction !== 'lower_is_better'
+                          ? 'text-amber-600 dark:text-amber-400'
+                          : 'text-rose-600 dark:text-rose-400'
+                    }`}
+                  >
+                    <Target className="h-3 w-3" aria-hidden="true" />
+                    {Math.round(ratioPct)}% of goal
+                  </span>
+                );
+              })()
+            ) : (
+              hasSparkline && (
+                <span className="shrink-0 text-[10px] text-slate-400 dark:text-slate-500">
+                  By {visual.dateGranularity}
+                </span>
+              )
             )}
           </div>
         </div>
@@ -1012,7 +1051,9 @@ export function VisualCard({
         Number.isFinite(visual.gaugeTarget) &&
         visual.gaugeTarget > 0
           ? visual.gaugeTarget
-          : autoTarget;
+          : matchingGoal && matchingGoal.targetValue > 0
+            ? matchingGoal.targetValue
+            : autoTarget;
       const ratio = targetVal > 0 ? Math.max(0, Math.min(1, currentVal / targetVal)) : 0;
       const pct = targetVal > 0 ? (currentVal / targetVal) * 100 : 0;
       const gaugeData = [
@@ -1532,6 +1573,22 @@ export function VisualCard({
                 </Bar>
               );
             })}
+            {matchingGoal && goalTargetLabel && (
+              <ReferenceLine
+                y={matchingGoal.targetValue}
+                stroke={goalLineColor}
+                strokeDasharray="6 4"
+                strokeWidth={1.75}
+                ifOverflow="extendDomain"
+                label={{
+                  value: goalTargetLabel,
+                  position: 'insideTopRight',
+                  fill: goalLineColor,
+                  fontSize: 10,
+                  fontWeight: 600,
+                }}
+              />
+            )}
           </BarChart>
         </ResponsiveContainer>
       );
@@ -1734,6 +1791,23 @@ export function VisualCard({
                 );
               }}
             />
+            {matchingGoal && goalTargetLabel && (
+              <ReferenceLine
+                yAxisId="left"
+                y={matchingGoal.targetValue}
+                stroke={goalLineColor}
+                strokeDasharray="6 4"
+                strokeWidth={1.75}
+                ifOverflow="extendDomain"
+                label={{
+                  value: goalTargetLabel,
+                  position: 'insideTopRight',
+                  fill: goalLineColor,
+                  fontSize: 10,
+                  fontWeight: 600,
+                }}
+              />
+            )}
           </ComposedChart>
         </ResponsiveContainer>
       );
@@ -2151,6 +2225,22 @@ export function VisualCard({
                 ))}
               </Bar>
             )}
+            {matchingGoal && goalTargetLabel && (
+              <ReferenceLine
+                y={matchingGoal.targetValue}
+                stroke={goalLineColor}
+                strokeDasharray="6 4"
+                strokeWidth={1.75}
+                ifOverflow="extendDomain"
+                label={{
+                  value: goalTargetLabel,
+                  position: 'insideTopRight',
+                  fill: goalLineColor,
+                  fontSize: 10,
+                  fontWeight: 600,
+                }}
+              />
+            )}
           </BarChart>
         </ResponsiveContainer>
       );
@@ -2237,6 +2327,22 @@ export function VisualCard({
                   />
                 ))}
               </Bar>
+            )}
+            {matchingGoal && goalTargetLabel && (
+              <ReferenceLine
+                x={matchingGoal.targetValue}
+                stroke={goalLineColor}
+                strokeDasharray="6 4"
+                strokeWidth={1.75}
+                ifOverflow="extendDomain"
+                label={{
+                  value: goalTargetLabel,
+                  position: 'insideTopRight',
+                  fill: goalLineColor,
+                  fontSize: 10,
+                  fontWeight: 600,
+                }}
+              />
             )}
           </BarChart>
         </ResponsiveContainer>
@@ -2827,6 +2933,22 @@ export function VisualCard({
                     connectNulls={false}
                   />
                 )}
+                {matchingGoal && goalTargetLabel && (
+                  <ReferenceLine
+                    y={matchingGoal.targetValue}
+                    stroke={goalLineColor}
+                    strokeDasharray="6 4"
+                    strokeWidth={1.75}
+                    ifOverflow="extendDomain"
+                    label={{
+                      value: goalTargetLabel,
+                      position: 'insideTopRight',
+                      fill: goalLineColor,
+                      fontSize: 10,
+                      fontWeight: 600,
+                    }}
+                  />
+                )}
               </ComposedChart>
             </ResponsiveContainer>
           </div>
@@ -3232,6 +3354,15 @@ export function VisualCard({
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
+          {matchingGoal && goalTargetLabel && (
+            <span
+              title={`Active Goal target — ${goalTargetLabel}`}
+              className="hidden items-center gap-1 rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 sm:inline-flex dark:bg-emerald-950/60 dark:text-emerald-300"
+            >
+              <Target className="h-2.5 w-2.5" aria-hidden="true" />
+              Goal
+            </span>
+          )}
           {hasCrossHighlight && !hasOwnSelection && (
             <span
               title="Showing related subset filtered by highlighted selection on this page"

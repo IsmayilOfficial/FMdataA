@@ -18,9 +18,11 @@ import {
   Loader2,
   Moon,
   Palette,
+  Play,
   Plus,
   Presentation,
   Redo2,
+  Search,
   SlidersHorizontal,
   Sun,
   Target,
@@ -73,6 +75,8 @@ interface TopToolbarProps {
   onExportJson: () => void;
   onImportJsonClick: () => void;
   onOpenWorkspaceClick?: () => void;
+  onOpenCommandPalette?: () => void;
+  onOpenPresentationMode?: () => void;
 }
 
 type OpenMenu = 'data' | 'layout' | 'export' | 'palette' | null;
@@ -110,6 +114,8 @@ export function TopToolbar({
   onExportJson,
   onImportJsonClick,
   onOpenWorkspaceClick,
+  onOpenCommandPalette,
+  onOpenPresentationMode,
 }: TopToolbarProps) {
   const [openMenu, setOpenMenu] = useState<OpenMenu>(null);
   const dataMenuRef = useRef<HTMLDivElement>(null);
@@ -287,6 +293,35 @@ export function TopToolbar({
 
       {/* Right: Streamlined grouped controls */}
       <div className="flex shrink-0 items-center gap-1.5">
+        {/* Quick command palette trigger */}
+        {onOpenCommandPalette && (
+          <button
+            type="button"
+            onClick={onOpenCommandPalette}
+            title={t('Command palette (Ctrl/Cmd+K)', 'Əmr paneli (Ctrl/Cmd+K)')}
+            aria-label={t('Open command palette', 'Əmr panelini aç')}
+            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 text-xs font-medium whitespace-nowrap text-slate-500 transition-colors hover:bg-slate-50 hover:text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400 dark:hover:bg-slate-700 dark:hover:text-slate-100"
+          >
+            <Search className="h-3.5 w-3.5" aria-hidden="true" />
+            <kbd className="hidden rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] font-semibold text-slate-500 xl:inline dark:bg-slate-700/80 dark:text-slate-300">
+              ⌘K
+            </kbd>
+          </button>
+        )}
+
+        {/* Presentation mode button */}
+        {hasData && activeTab === 'report' && onOpenPresentationMode && (
+          <button
+            type="button"
+            onClick={onOpenPresentationMode}
+            title={t('Start full-screen presentation mode', 'Tam ekran təqdimat rejimini başlat')}
+            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium whitespace-nowrap text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+          >
+            <Play className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" aria-hidden="true" />
+            <span className="hidden lg:inline">{t('Present', 'Təqdimat')}</span>
+          </button>
+        )}
+
         {/* Data dropdown */}
         {showDataMenu && (
           <div className="relative" ref={dataMenuRef}>
