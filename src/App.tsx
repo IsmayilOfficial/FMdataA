@@ -3524,6 +3524,7 @@ export default function App() {
                             isSelected={selectedVisualId === visual.id}
                             isDark={isDark}
                             isReadOnly={isReadOnly}
+                            disableCountUp={isExporting}
                             highlightOnClick={highlightOnClick}
                             gridContainerWidth={gridWidth}
                             zoomScale={zoomScale}

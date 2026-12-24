@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLanguage } from '../context/LanguageContext';
+import { AnimatedMetricText } from '../hooks/useAnimatedNumber';
 import {
   ActiveFilter,
   ColumnNumberFormat,
@@ -312,7 +313,23 @@ export function PresentationMode({
                           {m.label}
                         </div>
                         <div className="font-display text-sm font-bold text-slate-900 tabular-nums dark:text-slate-50">
-                          {m.value}
+                          {typeof m.numericValue === 'number' && Number.isFinite(m.numericValue) ? (
+                            <AnimatedMetricText
+                              value={m.numericValue}
+                              resetKey={datasetKey}
+                              durationMs={460}
+                              format={(v) =>
+                                (m.maxFractionDigits === 0 ? Math.round(v) : v).toLocaleString(
+                                  undefined,
+                                  {
+                                    maximumFractionDigits: m.maxFractionDigits ?? 1,
+                                  }
+                                )
+                              }
+                            />
+                          ) : (
+                            m.value
+                          )}
                           {m.delta && (
                             <span
                               className={`ml-1.5 text-[11px] font-semibold ${

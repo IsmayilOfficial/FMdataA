@@ -67,6 +67,7 @@ import {
 import { dataEngineClient } from '../utils/dataEngineClient';
 import { clampColStart } from '../utils/gridSnapping';
 import { findMatchingGoalForVisual, formatGoalTargetLabel } from '../utils/metricsTargets';
+import { useAnimatedNumber } from '../hooks/useAnimatedNumber';
 
 interface VisualCardProps {
   visual: VisualConfig;
@@ -82,6 +83,7 @@ interface VisualCardProps {
   isDark: boolean;
   isReadOnly?: boolean;
   isFocused?: boolean;
+  disableCountUp?: boolean;
   highlightOnClick?: boolean;
   gridContainerWidth: number;
   zoomScale?: number;
@@ -582,6 +584,7 @@ export function VisualCard({
   isDark,
   isReadOnly = false,
   isFocused = false,
+  disableCountUp = false,
   highlightOnClick = true,
   gridContainerWidth,
   zoomScale = 1,
@@ -727,6 +730,18 @@ export function VisualCard({
   const filteredRowCount = activeAggResult?.filteredRowCount ?? 0;
   const baselineKpiResult = activeAggResult?.baselineKpiResult ?? { value: 0, count: 0 };
   const kpiResult = activeAggResult?.kpiResult ?? { value: 0, count: 0 };
+  const shouldAnimateMetric =
+    !disableCountUp && (visual.type === 'kpi' || visual.type === 'gauge');
+  const animatedKpiValue = useAnimatedNumber(kpiResult.value, {
+    durationMs: 480,
+    resetKey: datasetKey,
+    enabled: shouldAnimateMetric,
+  });
+  const animatedKpiCount = useAnimatedNumber(kpiResult.count, {
+    durationMs: 420,
+    resetKey: datasetKey,
+    enabled: shouldAnimateMetric && visual.type === 'kpi',
+  });
   const chartData = activeAggResult?.chartData ?? [];
   const heatmapData = activeAggResult?.heatmapData;
   const correlationData = activeAggResult?.correlationData;
@@ -916,8 +931,12 @@ export function VisualCard({
     }
 
     if (visual.type === 'kpi') {
+      const displayKpiValue = shouldAnimateMetric ? animatedKpiValue : kpiResult.value;
+      const displayKpiCount = shouldAnimateMetric
+        ? Math.max(0, Math.round(animatedKpiCount))
+        : kpiResult.count;
       const formatted = formatMetricValue(
-        kpiResult.value,
+        displayKpiValue,
         visual.aggregation,
         false,
         activeColumnFormat
@@ -996,7 +1015,7 @@ export function VisualCard({
 
           <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
             <span className="truncate">
-              Based on {kpiResult.count.toLocaleString()}{' '}
+              Based on {displayKpiCount.toLocaleString()}{' '}
               {hasCrossHighlight && baselineKpiResult.count !== kpiResult.count
                 ? `of ${baselineKpiResult.count.toLocaleString()} records`
                 : kpiResult.count === 1
@@ -1005,7 +1024,7 @@ export function VisualCard({
             </span>
             {matchingGoal && matchingGoal.targetValue > 0 ? (
               (() => {
-                const ratioPct = (kpiResult.value / matchingGoal.targetValue) * 100;
+                const ratioPct = (displayKpiValue / matchingGoal.targetValue) * 100;
                 const onTarget =
                   matchingGoal.direction === 'lower_is_better'
                     ? kpiResult.value <= matchingGoal.targetValue
@@ -1039,7 +1058,7 @@ export function VisualCard({
     }
 
     if (visual.type === 'gauge') {
-      const currentVal = kpiResult.value;
+      const currentVal = shouldAnimateMetric ? animatedKpiValue : kpiResult.value;
       const isSubsetActive =
         hasCrossHighlight &&
         (baselineKpiResult.count !== kpiResult.count ||

@@ -58,7 +58,14 @@ export type AnalystTurn = AnalystHistoryTurn;
 
 export interface ExecutiveBriefSummary {
   headline: string;
-  metrics: Array<{ label: string; value: string; delta?: string; deltaPositive?: boolean }>;
+  metrics: Array<{
+    label: string;
+    value: string;
+    numericValue?: number;
+    maxFractionDigits?: number;
+    delta?: string;
+    deltaPositive?: boolean;
+  }>;
   topDriver?: { label: string; sharePct: number; value: string };
   bottomDriver?: { label: string; sharePct: number; value: string };
   topCorrelation?: { pair: string; r: number };
@@ -326,6 +333,8 @@ export function computeExecutiveBrief(params: {
     metrics.push({
       label: `Total ${revCol.name}`,
       value: sum.toLocaleString(undefined, { maximumFractionDigits: 1 }),
+      numericValue: sum,
+      maxFractionDigits: 1,
       delta: momDelta,
       deltaPositive: momPositive,
     });
@@ -337,6 +346,8 @@ export function computeExecutiveBrief(params: {
     metrics.push({
       label: `Total ${profitCol.name}`,
       value: pSum.toLocaleString(undefined, { maximumFractionDigits: 1 }),
+      numericValue: pSum,
+      maxFractionDigits: 1,
       delta: Math.abs(rSum) > 0 ? `${((pSum / rSum) * 100).toFixed(1)}% margin` : undefined,
       deltaPositive: pSum >= 0,
     });
@@ -345,6 +356,8 @@ export function computeExecutiveBrief(params: {
   metrics.push({
     label: 'Active rows',
     value: rows.length.toLocaleString(),
+    numericValue: rows.length,
+    maxFractionDigits: 0,
   });
 
   let topDriver: ExecutiveBriefSummary['topDriver'];

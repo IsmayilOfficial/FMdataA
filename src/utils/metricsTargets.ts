@@ -28,7 +28,7 @@ export interface EvaluatedMetricGoal {
   rowCount: number;
 }
 
-function formatForGoal(
+export function formatForGoal(
   value: number,
   goal: MetricGoalDef,
   columnFormats?: Record<string, ColumnNumberFormat>

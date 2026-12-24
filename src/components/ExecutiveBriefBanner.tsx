@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useLanguage } from '../context/LanguageContext';
+import { AnimatedMetricText } from '../hooks/useAnimatedNumber';
 import { ColumnNumberFormat, ColumnSchema, DataRow, MetricGoalDef } from '../types/bi';
 import { computeExecutiveBrief } from '../utils/analystClient';
 import { analyzeDataHealth } from '../utils/dataHealth';
@@ -95,7 +96,15 @@ export function ExecutiveBriefBanner({
                       : 'text-red-500'
                 }`}
               />
-              <span className="tabular-nums">{health.healthScore}/100</span>
+              <span className="tabular-nums">
+                <AnimatedMetricText
+                  value={health.healthScore}
+                  resetKey={datasetName}
+                  durationMs={420}
+                  format={(v) => `${Math.round(v)}`}
+                />
+                /100
+              </span>
             </button>
           )}
           {!isReadOnly && onOpenTemplates && (
@@ -132,7 +141,20 @@ export function ExecutiveBriefBanner({
                 </div>
                 <div className="flex items-baseline gap-1.5">
                   <span className="font-display text-base font-bold tabular-nums text-slate-900 dark:text-slate-100">
-                    {m.value}
+                    {typeof m.numericValue === 'number' && Number.isFinite(m.numericValue) ? (
+                      <AnimatedMetricText
+                        value={m.numericValue}
+                        resetKey={datasetName}
+                        durationMs={460}
+                        format={(v) =>
+                          (m.maxFractionDigits === 0 ? Math.round(v) : v).toLocaleString(undefined, {
+                            maximumFractionDigits: m.maxFractionDigits ?? 1,
+                          })
+                        }
+                      />
+                    ) : (
+                      m.value
+                    )}
                   </span>
                   {m.delta && (
                     <span

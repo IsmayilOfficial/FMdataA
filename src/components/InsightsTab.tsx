@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { useLanguage } from '../context/LanguageContext';
+import { useAnimatedNumber } from '../hooks/useAnimatedNumber';
 import {
   ColumnSchema,
   DataRow,
@@ -91,6 +92,26 @@ export function InsightsTab({
   );
 
   const az = lang === 'az';
+  const animatedTotalSales = useAnimatedNumber(insights.totalSales, {
+    durationMs: 460,
+    resetKey: `${datasetName}:${selection.salesColumn}`,
+    enabled: columns.length > 0 && numericColumns.length > 0,
+  });
+  const animatedAvgSales = useAnimatedNumber(insights.avgSales, {
+    durationMs: 460,
+    resetKey: `${datasetName}:${selection.salesColumn}`,
+    enabled: columns.length > 0 && numericColumns.length > 0,
+  });
+  const animatedMarginPct = useAnimatedNumber(insights.overallMarginPct ?? 0, {
+    durationMs: 460,
+    resetKey: `${datasetName}:${selection.profitColumn}`,
+    enabled: columns.length > 0 && insights.overallMarginPct !== null,
+  });
+  const animatedTrendPct = useAnimatedNumber(insights.trendPct ?? 0, {
+    durationMs: 460,
+    resetKey: `${datasetName}:${selection.dateColumn}`,
+    enabled: columns.length > 0 && insights.trendPct !== null,
+  });
 
   if (columns.length === 0) {
     return (
@@ -300,7 +321,7 @@ export function InsightsTab({
                   {az ? `Cəmi ${selection.salesColumn}` : `Total ${selection.salesColumn}`}
                 </p>
                 <p className="mt-1 font-display text-2xl font-bold text-slate-900 tabular-nums dark:text-slate-100">
-                  {formatMetricValue(insights.totalSales, 'sum')}
+                  {formatMetricValue(animatedTotalSales, 'sum')}
                 </p>
               </div>
 
@@ -309,7 +330,7 @@ export function InsightsTab({
                   {az ? 'Orta əməliyyat' : 'Average per record'}
                 </p>
                 <p className="mt-1 font-display text-2xl font-bold text-slate-900 tabular-nums dark:text-slate-100">
-                  {formatMetricValue(insights.avgSales, 'average')}
+                  {formatMetricValue(animatedAvgSales, 'average')}
                 </p>
               </div>
 
@@ -325,7 +346,7 @@ export function InsightsTab({
                 </p>
                 <p className="mt-1 truncate font-display text-2xl font-bold text-slate-900 tabular-nums dark:text-slate-100">
                   {insights.overallMarginPct !== null
-                    ? `${insights.overallMarginPct.toFixed(1)}%`
+                    ? `${animatedMarginPct.toFixed(1)}%`
                     : insights.topCategory
                       ? insights.topCategory.label
                       : '—'}
@@ -347,8 +368,8 @@ export function InsightsTab({
                         <TrendingDown className="h-5 w-5 text-rose-600 dark:text-rose-400" />
                       )}
                       <span>
-                        {insights.trendPct >= 0 ? '+' : ''}
-                        {insights.trendPct.toFixed(1)}%
+                        {animatedTrendPct >= 0 ? '+' : ''}
+                        {animatedTrendPct.toFixed(1)}%
                       </span>
                     </>
                   )}

@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useLanguage } from '../context/LanguageContext';
+import { AnimatedMetricText } from '../hooks/useAnimatedNumber';
 import {
   AggregationType,
   ColumnNumberFormat,
@@ -26,6 +27,7 @@ import {
   GoalStatus,
   buildGoalSummaryStats,
   evaluateMetricGoal,
+  formatForGoal,
 } from '../utils/metricsTargets';
 
 interface GoalsTabProps {
@@ -218,7 +220,11 @@ export function GoalsTab({
                   {item.label}
                 </div>
                 <div className={`mt-0.5 text-xl font-semibold tabular-nums ${item.tone}`}>
-                  {item.value}
+                  <AnimatedMetricText
+                    value={item.value}
+                    durationMs={360}
+                    format={(v) => String(Math.round(v))}
+                  />
                 </div>
               </div>
             ))}
@@ -473,7 +479,12 @@ export function GoalsTab({
                     <div className="mt-3 flex items-baseline justify-between gap-2">
                       <div>
                         <span className="font-display text-2xl font-bold tabular-nums text-slate-900 dark:text-slate-100">
-                          {ev.formattedActual}
+                          <AnimatedMetricText
+                            value={ev.actualValue}
+                            resetKey={ev.goal.id}
+                            durationMs={460}
+                            format={(v) => formatForGoal(v, ev.goal, columnFormats)}
+                          />
                         </span>
                         <span className="ml-2 text-xs text-slate-500 tabular-nums dark:text-slate-400">
                           / {ev.formattedTarget}
