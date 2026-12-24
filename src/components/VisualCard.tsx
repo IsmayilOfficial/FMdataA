@@ -67,7 +67,8 @@ import {
 import { dataEngineClient } from '../utils/dataEngineClient';
 import { clampColStart } from '../utils/gridSnapping';
 import { findMatchingGoalForVisual, formatGoalTargetLabel } from '../utils/metricsTargets';
-import { useAnimatedNumber } from '../hooks/useAnimatedNumber';
+import { prefersReducedMotion, useAnimatedNumber } from '../hooks/useAnimatedNumber';
+import { buildChartMotionKey, getStaggerStyle } from '../utils/chartAnimation';
 
 interface VisualCardProps {
   visual: VisualConfig;
@@ -913,6 +914,29 @@ export function VisualCard({
       ? undefined
       : columnFormats[effectiveValueField];
 
+  const shouldAnimateChart = !disableCountUp && !prefersReducedMotion();
+  const chartMotionKey = useMemo(
+    () =>
+      buildChartMotionKey({
+        datasetKey,
+        externalFilters,
+        categoryField: effectiveCategoryField,
+        valueField: effectiveValueField,
+        aggregation: visual.aggregation,
+        granularity: effectiveDateGranularity,
+        drillPath: visual.drillPath,
+      }),
+    [
+      datasetKey,
+      externalFilters,
+      effectiveCategoryField,
+      effectiveValueField,
+      visual.aggregation,
+      effectiveDateGranularity,
+      visual.drillPath,
+    ]
+  );
+
   const renderChartBody = () => {
     if (!activeAggResult && isComputingWorker) {
       return (
@@ -1491,7 +1515,7 @@ export function VisualCard({
 
       return (
         <ResponsiveContainer width="100%" height="100%">
-          <BarChart data={flattenedData} margin={{ top: 10, right: 12, left: 4, bottom: 20 }}>
+          <BarChart key={chartMotionKey} data={flattenedData} margin={{ top: 10, right: 12, left: 4, bottom: 20 }}>
             <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={gridStroke} />
             <XAxis
               dataKey="label"
@@ -1575,6 +1599,7 @@ export function VisualCard({
                   fill={seriesColor}
                   radius={idx === stackedSeriesKeys.length - 1 ? [4, 4, 0, 0] : [0, 0, 0, 0]}
                   maxBarSize={48}
+                  isAnimationActive={false}
                   className={canHighlightOnClick ? 'cursor-pointer' : undefined}
                   onClick={(_entry, index, e) => {
                     e?.stopPropagation?.();
@@ -1582,11 +1607,13 @@ export function VisualCard({
                     if (row?.key) handleItemClick(row.key, e);
                   }}
                 >
-                  {stackedData.map((row) => (
+                  {stackedData.map((row, rowIdx) => (
                     <Cell
                       key={`${seriesName}_${row.key}`}
                       fill={seriesColor}
                       fillOpacity={row.isHighlighted ? 0.95 : 0.22}
+                      className={shouldAnimateChart ? 'animate-chart-bar-y' : undefined}
+                      style={getStaggerStyle(rowIdx, shouldAnimateChart, 22, 18)}
                     />
                   ))}
                 </Bar>
@@ -1627,7 +1654,7 @@ export function VisualCard({
 
       return (
         <ResponsiveContainer width="100%" height="100%">
-          <ComposedChart data={comboData} margin={{ top: 10, right: 16, left: 4, bottom: 20 }}>
+          <ComposedChart key={chartMotionKey} data={comboData} margin={{ top: 10, right: 16, left: 4, bottom: 20 }}>
             <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={gridStroke} />
             <XAxis
               dataKey="label"
@@ -1721,6 +1748,7 @@ export function VisualCard({
               dataKey="barValue"
               radius={[4, 4, 0, 0]}
               maxBarSize={44}
+              isAnimationActive={false}
               className={canHighlightOnClick ? 'cursor-pointer' : undefined}
               onClick={(_entry, index, e) => {
                 e?.stopPropagation?.();
@@ -1728,11 +1756,13 @@ export function VisualCard({
                 if (item?.key) handleItemClick(item.key, e);
               }}
             >
-              {comboData.map((entry) => (
+              {comboData.map((entry, idx) => (
                 <Cell
                   key={entry.key}
                   fill={palette.primary}
                   fillOpacity={entry.isHighlighted ? 0.9 : 0.22}
+                  className={shouldAnimateChart ? 'animate-chart-bar-y' : undefined}
+                  style={getStaggerStyle(idx, shouldAnimateChart)}
                 />
               ))}
             </Bar>
@@ -1757,10 +1787,13 @@ export function VisualCard({
               dataKey="lineValue"
               stroke={lineColor}
               strokeWidth={2.25}
+              isAnimationActive={shouldAnimateChart}
+              animationDuration={420}
               dot={(dotProps) => {
-                const { cx, cy, payload } = dotProps as {
+                const { cx, cy, index = 0, payload } = dotProps as {
                   cx?: number;
                   cy?: number;
+                  index?: number;
                   payload?: ComboDatum;
                 };
                 if (cx === undefined || cy === undefined || !payload) {
@@ -1776,7 +1809,10 @@ export function VisualCard({
                     fillOpacity={payload.isHighlighted ? 1 : 0.25}
                     stroke={isDark ? '#0f172a' : '#ffffff'}
                     strokeWidth={1.5}
-                    className={canHighlightOnClick ? 'cursor-pointer' : undefined}
+                    style={getStaggerStyle(index, shouldAnimateChart, 26, 20)}
+                    className={`${canHighlightOnClick ? 'cursor-pointer ' : ''}${
+                      shouldAnimateChart ? 'animate-chart-point' : ''
+                    }`.trim() || undefined}
                     onClick={(_p, e) => {
                       e?.stopPropagation();
                       handleItemClick(payload.key, e);
@@ -1843,7 +1879,7 @@ export function VisualCard({
 
       return (
         <ResponsiveContainer width="100%" height="100%">
-          <ScatterChart margin={{ top: 12, right: 16, left: 8, bottom: 16 }}>
+          <ScatterChart key={chartMotionKey} margin={{ top: 12, right: 16, left: 8, bottom: 16 }}>
             <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} />
             <XAxis
               type="number"
@@ -1908,6 +1944,7 @@ export function VisualCard({
             <Scatter
               name={`${effectiveValueField} vs ${resolvedSecondaryValueField}`}
               data={scatterData}
+              isAnimationActive={false}
               className={canHighlightOnClick ? 'cursor-pointer' : undefined}
               onClick={(node, index, e) => {
                 e?.stopPropagation?.();
@@ -1923,6 +1960,8 @@ export function VisualCard({
                   key={pt.id}
                   fill={palette.colors[idx % palette.colors.length]}
                   fillOpacity={pt.isHighlighted ? 0.85 : 0.2}
+                  className={shouldAnimateChart ? 'animate-chart-point' : undefined}
+                  style={getStaggerStyle(idx, shouldAnimateChart, 18, 28)}
                 />
               ))}
             </Scatter>
@@ -1942,7 +1981,7 @@ export function VisualCard({
 
       return (
         <ResponsiveContainer width="100%" height="100%">
-          <BarChart data={waterfallData} margin={{ top: 10, right: 12, left: 4, bottom: 20 }}>
+          <BarChart key={chartMotionKey} data={waterfallData} margin={{ top: 10, right: 12, left: 4, bottom: 20 }}>
             <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={gridStroke} />
             <XAxis
               dataKey="label"
@@ -1992,6 +2031,7 @@ export function VisualCard({
               dataKey="range"
               maxBarSize={46}
               radius={[4, 4, 4, 4]}
+              isAnimationActive={false}
               className={canHighlightOnClick ? 'cursor-pointer' : undefined}
               onClick={(_entry, index, e) => {
                 e?.stopPropagation?.();
@@ -1999,7 +2039,7 @@ export function VisualCard({
                 if (item && !item.isTotal) handleItemClick(item.key, e);
               }}
             >
-              {waterfallData.map((entry) => {
+              {waterfallData.map((entry, idx) => {
                 const fill = entry.isTotal
                   ? palette.colors[1] ?? '#475569'
                   : entry.delta >= 0
@@ -2010,6 +2050,8 @@ export function VisualCard({
                     key={entry.key}
                     fill={fill}
                     fillOpacity={entry.isHighlighted ? 0.92 : 0.25}
+                    className={shouldAnimateChart ? 'animate-chart-bar-center' : undefined}
+                    style={getStaggerStyle(idx, shouldAnimateChart)}
                   />
                 );
               })}
@@ -2124,7 +2166,7 @@ export function VisualCard({
 
       return (
         <ResponsiveContainer width="100%" height="100%">
-          <FunnelChart margin={{ top: 8, right: 80, left: 8, bottom: 8 }}>
+          <FunnelChart key={chartMotionKey} margin={{ top: 8, right: 80, left: 8, bottom: 8 }}>
             <Tooltip
               content={
                 <ChartTooltip
@@ -2153,11 +2195,13 @@ export function VisualCard({
                 dataKey="label"
                 fontSize={11}
               />
-              {funnelNodes.map((entry) => (
+              {funnelNodes.map((entry, idx) => (
                 <Cell
                   key={entry.key}
                   fill={entry.fill}
                   fillOpacity={entry.isHighlighted ? 0.92 : 0.25}
+                  className={shouldAnimateChart ? 'animate-chart-point' : undefined}
+                  style={getStaggerStyle(idx, shouldAnimateChart)}
                 />
               ))}
             </Funnel>
@@ -2171,7 +2215,7 @@ export function VisualCard({
         hasCrossHighlight && chartData.some((d) => d.remainderValue > 0);
       return (
         <ResponsiveContainer width="100%" height="100%">
-          <BarChart data={chartData} margin={{ top: 10, right: 12, left: 4, bottom: 20 }}>
+          <BarChart key={chartMotionKey} data={chartData} margin={{ top: 10, right: 12, left: 4, bottom: 20 }}>
             <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={gridStroke} />
             <XAxis
               dataKey="label"
@@ -2207,6 +2251,7 @@ export function VisualCard({
               stackId={showStackedRemainder ? 'cross' : undefined}
               radius={showStackedRemainder ? [0, 0, 0, 0] : [4, 4, 0, 0]}
               maxBarSize={48}
+              isAnimationActive={false}
               className={canHighlightOnClick ? 'cursor-pointer' : undefined}
               onClick={(_entry, index, e) => {
                 e?.stopPropagation?.();
@@ -2214,11 +2259,13 @@ export function VisualCard({
                 if (item?.key) handleItemClick(item.key, e);
               }}
             >
-              {chartData.map((entry) => (
+              {chartData.map((entry, idx) => (
                 <Cell
                   key={entry.key}
                   fill={palette.primary}
                   fillOpacity={entry.isHighlighted ? 1 : 0.22}
+                  className={shouldAnimateChart ? 'animate-chart-bar-y' : undefined}
+                  style={getStaggerStyle(idx, shouldAnimateChart)}
                 />
               ))}
             </Bar>
@@ -2228,6 +2275,7 @@ export function VisualCard({
                 stackId="cross"
                 radius={[4, 4, 0, 0]}
                 maxBarSize={48}
+                isAnimationActive={false}
                 className={canHighlightOnClick ? 'cursor-pointer' : undefined}
                 onClick={(_entry, index, e) => {
                   e?.stopPropagation?.();
@@ -2235,11 +2283,13 @@ export function VisualCard({
                   if (item?.key) handleItemClick(item.key, e);
                 }}
               >
-                {chartData.map((entry) => (
+                {chartData.map((entry, idx) => (
                   <Cell
                     key={`rem_${entry.key}`}
                     fill={palette.primary}
                     fillOpacity={0.22}
+                    className={shouldAnimateChart ? 'animate-chart-bar-y' : undefined}
+                    style={getStaggerStyle(idx, shouldAnimateChart)}
                   />
                 ))}
               </Bar>
@@ -2272,6 +2322,7 @@ export function VisualCard({
       return (
         <ResponsiveContainer width="100%" height="100%">
           <BarChart
+            key={chartMotionKey}
             data={slicedBarData}
             layout="vertical"
             margin={{ top: 6, right: 16, left: 6, bottom: 6 }}
@@ -2310,6 +2361,7 @@ export function VisualCard({
               stackId={showStackedRemainder ? 'cross' : undefined}
               radius={showStackedRemainder ? [0, 0, 0, 0] : [0, 4, 4, 0]}
               maxBarSize={26}
+              isAnimationActive={false}
               className={canHighlightOnClick ? 'cursor-pointer' : undefined}
               onClick={(_entry, index, e) => {
                 e?.stopPropagation?.();
@@ -2317,11 +2369,13 @@ export function VisualCard({
                 if (item?.key) handleItemClick(item.key, e);
               }}
             >
-              {slicedBarData.map((entry) => (
+              {slicedBarData.map((entry, idx) => (
                 <Cell
                   key={entry.key}
                   fill={palette.primary}
                   fillOpacity={entry.isHighlighted ? 1 : 0.22}
+                  className={shouldAnimateChart ? 'animate-chart-bar-x' : undefined}
+                  style={getStaggerStyle(idx, shouldAnimateChart)}
                 />
               ))}
             </Bar>
@@ -2331,6 +2385,7 @@ export function VisualCard({
                 stackId="cross"
                 radius={[0, 4, 4, 0]}
                 maxBarSize={26}
+                isAnimationActive={false}
                 className={canHighlightOnClick ? 'cursor-pointer' : undefined}
                 onClick={(_entry, index, e) => {
                   e?.stopPropagation?.();
@@ -2338,11 +2393,13 @@ export function VisualCard({
                   if (item?.key) handleItemClick(item.key, e);
                 }}
               >
-                {slicedBarData.map((entry) => (
+                {slicedBarData.map((entry, idx) => (
                   <Cell
                     key={`rem_${entry.key}`}
                     fill={palette.primary}
                     fillOpacity={0.22}
+                    className={shouldAnimateChart ? 'animate-chart-bar-x' : undefined}
+                    style={getStaggerStyle(idx, shouldAnimateChart)}
                   />
                 ))}
               </Bar>
@@ -2649,7 +2706,7 @@ export function VisualCard({
               </div>
             )}
             <ResponsiveContainer width="100%" height="100%">
-              <ComposedChart data={lineData} margin={{ top: 10, right: 16, left: 4, bottom: 16 }}>
+              <ComposedChart key={chartMotionKey} data={lineData} margin={{ top: 10, right: 16, left: 4, bottom: 16 }}>
                 {showGridLines && (
                   <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={gridStroke} />
                 )}
@@ -2773,10 +2830,13 @@ export function VisualCard({
                   connectNulls={false}
                   stroke={palette.primary}
                   strokeWidth={2.25}
+                  isAnimationActive={shouldAnimateChart}
+                  animationDuration={420}
                   dot={(dotProps) => {
-                    const { cx, cy, payload } = dotProps as {
+                    const { cx, cy, index = 0, payload } = dotProps as {
                       cx?: number;
                       cy?: number;
+                      index?: number;
                       payload?: LinePointDatum;
                     };
                     if (
@@ -2793,6 +2853,8 @@ export function VisualCard({
                       showIntersectionStrip && Boolean(payload.isTrendIntersection);
                     const isItemSelected = selectedKeys.has(payload.key);
                     const highlighted = payload.isHighlighted;
+                    const dotStaggerStyle = getStaggerStyle(index, shouldAnimateChart, 22, 24);
+                    const dotAnimClass = shouldAnimateChart ? 'animate-chart-point' : '';
                     if (
                       !showDots &&
                       !isAnomaly &&
@@ -2810,7 +2872,11 @@ export function VisualCard({
                       const diamondSize = 6.5;
                       const points = `${cx},${cy - diamondSize} ${cx + diamondSize},${cy} ${cx},${cy + diamondSize} ${cx - diamondSize},${cy}`;
                       return (
-                        <g key={`iqr_outlier_${payload.key}`}>
+                        <g
+                          key={`iqr_outlier_${payload.key}`}
+                          className={dotAnimClass || undefined}
+                          style={dotStaggerStyle}
+                        >
                           <polygon
                             points={points}
                             fill={isAnomaly ? '#e11d48' : isDark ? '#0f172a' : '#ffffff'}
@@ -2828,7 +2894,11 @@ export function VisualCard({
                     }
                     if (isAnomaly) {
                       return (
-                        <g key={`anom_${payload.key}`}>
+                        <g
+                          key={`anom_${payload.key}`}
+                          className={dotAnimClass || undefined}
+                          style={dotStaggerStyle}
+                        >
                           <Dot
                             cx={cx}
                             cy={cy}
@@ -2870,7 +2940,8 @@ export function VisualCard({
                           fillOpacity={highlighted ? 1 : 0.45}
                           stroke={isDark ? '#0f172a' : '#ffffff'}
                           strokeWidth={2}
-                          className={canHighlightOnClick ? 'cursor-pointer' : undefined}
+                          style={dotStaggerStyle}
+                          className={`${canHighlightOnClick ? 'cursor-pointer ' : ''}${dotAnimClass}`.trim() || undefined}
                           onClick={(_dotProps, e) => {
                             e?.stopPropagation();
                             handleItemClick(payload.key, e);
@@ -2888,7 +2959,8 @@ export function VisualCard({
                         fillOpacity={highlighted ? 1 : 0.28}
                         stroke={isDark ? '#0f172a' : '#ffffff'}
                         strokeWidth={isItemSelected || hasCrossHighlight ? 2 : 1.5}
-                        className={canHighlightOnClick ? 'cursor-pointer' : undefined}
+                        style={dotStaggerStyle}
+                        className={`${canHighlightOnClick ? 'cursor-pointer ' : ''}${dotAnimClass}`.trim() || undefined}
                         onClick={(_dotProps, e) => {
                           e?.stopPropagation();
                           handleItemClick(payload.key, e);
@@ -2982,7 +3054,7 @@ export function VisualCard({
         <div className="flex h-full flex-col sm:flex-row">
           <div className="min-h-0 flex-1">
             <ResponsiveContainer width="100%" height="100%">
-              <PieChart>
+              <PieChart key={chartMotionKey}>
                 <Tooltip
                   content={
                     <ChartTooltip
@@ -3001,6 +3073,7 @@ export function VisualCard({
                   innerRadius={visual.donut ? '52%' : 0}
                   outerRadius="82%"
                   paddingAngle={visual.donut ? 2 : 1}
+                  isAnimationActive={false}
                   className={canHighlightOnClick ? 'cursor-pointer' : undefined}
                   onClick={(_entry, index, e) => {
                     e?.stopPropagation?.();
@@ -3028,6 +3101,8 @@ export function VisualCard({
                               : '#ffffff'
                         }
                         strokeWidth={showStrongBorder ? 2 : 1}
+                        className={shouldAnimateChart ? 'animate-chart-point' : undefined}
+                        style={getStaggerStyle(idx, shouldAnimateChart, 30, 12)}
                       />
                     );
                   })}
