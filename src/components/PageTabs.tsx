@@ -1,4 +1,4 @@
-import { Plus, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Copy, Plus, X } from 'lucide-react';
 import { useState } from 'react';
 import { ReportPage } from '../types/bi';
 
@@ -8,6 +8,8 @@ interface PageTabsProps {
   isReadOnly?: boolean;
   onSelectPage: (pageId: string) => void;
   onAddPage: () => void;
+  onDuplicatePage?: (pageId: string) => void;
+  onMovePage?: (pageId: string, direction: -1 | 1) => void;
   onRenamePage: (pageId: string, name: string) => void;
   onRemovePage: (pageId: string) => void;
 }
@@ -18,6 +20,8 @@ export function PageTabs({
   isReadOnly = false,
   onSelectPage,
   onAddPage,
+  onDuplicatePage,
+  onMovePage,
   onRenamePage,
   onRemovePage,
 }: PageTabsProps) {
@@ -43,14 +47,19 @@ export function PageTabs({
       aria-label="Report pages"
       className="scrollbar-thin flex shrink-0 items-center gap-1 overflow-x-auto border-t border-slate-200 bg-white px-4 py-1.5 dark:border-slate-800 dark:bg-slate-900"
     >
-      {pages.map((page) => {
+      {pages.map((page, index) => {
         const isActive = page.id === activePageId;
         const isEditing = !isReadOnly && editingPageId === page.id;
+        const canMoveLeft = index > 0;
+        const canMoveRight = index < pages.length - 1;
+        const actionVisibilityClass = isActive
+          ? 'opacity-75 hover:opacity-100 focus-visible:opacity-100'
+          : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100';
 
         return (
           <div
             key={page.id}
-            className={`group flex shrink-0 items-center gap-1 rounded-md border transition-colors ${
+            className={`group flex shrink-0 items-center gap-0.5 rounded-md border transition-colors ${
               isActive
                 ? 'border-blue-200 bg-blue-50 text-blue-800 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-200'
                 : 'border-transparent text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200'
@@ -82,16 +91,55 @@ export function PageTabs({
               </button>
             )}
 
-            {!isReadOnly && pages.length > 1 && !isEditing && (
-              <button
-                type="button"
-                onClick={() => onRemovePage(page.id)}
-                aria-label={`Remove ${page.name}`}
-                title={`Remove ${page.name}`}
-                className="mr-1 rounded p-0.5 text-slate-400 opacity-0 transition-opacity group-hover:opacity-100 hover:bg-slate-200 hover:text-slate-700 focus-visible:opacity-100 dark:hover:bg-slate-700 dark:hover:text-slate-200"
-              >
-                <X className="h-3 w-3" />
-              </button>
+            {!isReadOnly && !isEditing && (
+              <div className="flex items-center pr-1">
+                {onMovePage && pages.length > 1 && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={!canMoveLeft}
+                      onClick={() => onMovePage(page.id, -1)}
+                      aria-label={`Move ${page.name} left`}
+                      title={`Move ${page.name} left`}
+                      className={`rounded p-0.5 text-slate-400 transition-opacity hover:bg-slate-200 hover:text-slate-700 disabled:pointer-events-none disabled:opacity-25 dark:hover:bg-slate-700 dark:hover:text-slate-200 ${actionVisibilityClass}`}
+                    >
+                      <ChevronLeft className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!canMoveRight}
+                      onClick={() => onMovePage(page.id, 1)}
+                      aria-label={`Move ${page.name} right`}
+                      title={`Move ${page.name} right`}
+                      className={`rounded p-0.5 text-slate-400 transition-opacity hover:bg-slate-200 hover:text-slate-700 disabled:pointer-events-none disabled:opacity-25 dark:hover:bg-slate-700 dark:hover:text-slate-200 ${actionVisibilityClass}`}
+                    >
+                      <ChevronRight className="h-3 w-3" />
+                    </button>
+                  </>
+                )}
+                {onDuplicatePage && (
+                  <button
+                    type="button"
+                    onClick={() => onDuplicatePage(page.id)}
+                    aria-label={`Duplicate ${page.name}`}
+                    title={`Duplicate ${page.name}`}
+                    className={`rounded p-0.5 text-slate-400 transition-opacity hover:bg-slate-200 hover:text-slate-700 dark:hover:bg-slate-700 dark:hover:text-slate-200 ${actionVisibilityClass}`}
+                  >
+                    <Copy className="h-3 w-3" />
+                  </button>
+                )}
+                {pages.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => onRemovePage(page.id)}
+                    aria-label={`Remove ${page.name}`}
+                    title={`Remove ${page.name}`}
+                    className={`rounded p-0.5 text-slate-400 transition-opacity hover:bg-slate-200 hover:text-slate-700 dark:hover:bg-slate-700 dark:hover:text-slate-200 ${actionVisibilityClass}`}
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
             )}
           </div>
         );

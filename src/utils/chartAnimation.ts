@@ -9,6 +9,8 @@ export interface ChartMotionKeyParams {
   aggregation: AggregationType;
   granularity: DateGranularity;
   drillPath?: VisualDrillPath | string[];
+  topNLimit?: number;
+  groupOtherBucket?: boolean;
 }
 
 /**
@@ -33,6 +35,7 @@ export function buildChartMotionKey(params: ChartMotionKeyParams): string {
     : params.drillPath
       ? `${params.drillPath.year ?? ''}>${params.drillPath.quarter ?? ''}`
       : '';
+  const topNSig = params.topNLimit ? `${params.topNLimit}:${params.groupOtherBucket ?? true}` : '';
   return [
     params.datasetKey,
     filterSig,
@@ -41,6 +44,7 @@ export function buildChartMotionKey(params: ChartMotionKeyParams): string {
     params.aggregation,
     params.granularity,
     drillSig,
+    topNSig,
   ].join('::');
 }
 

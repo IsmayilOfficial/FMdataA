@@ -1765,16 +1765,141 @@ export function computeVisualAggregation(
     };
   }
 
+  const supportsTopN =
+    visual.type === 'bar' ||
+    visual.type === 'column' ||
+    visual.type === 'pie' ||
+    visual.type === 'treemap' ||
+    visual.type === 'funnel' ||
+    visual.type === 'table';
+
+  const finalChartData =
+    supportsTopN && visual.topNLimit && visual.topNLimit > 0
+      ? applyTopNLimit(
+          chartData,
+          visual.topNLimit,
+          visual.groupOtherBucket ?? true,
+          visual.aggregation
+        )
+      : chartData;
+
   return {
     baselineRowCount: baselineRows.length,
     filteredRowCount: crossFilteredRows.length,
     baselineKpiResult,
     kpiResult,
-    chartData,
+    chartData: finalChartData,
     effectiveDateGranularity,
     effectiveCategoryField,
     effectiveValueField,
   };
+}
+
+export function applyTopNLimit(
+  data: CrossHighlightedDatum[],
+  topN: number,
+  includeOther: boolean,
+  aggregation: AggregationType
+): CrossHighlightedDatum[] {
+  if (!Number.isFinite(topN) || topN <= 0 || data.length <= topN) {
+    return data;
+  }
+
+  const limit = Math.max(1, Math.floor(topN));
+  const ranked = [...data].sort(
+    (a, b) => b.baselineValue - a.baselineValue || a.label.localeCompare(b.label)
+  );
+  const keptKeys = new Set(ranked.slice(0, limit).map((item) => item.key));
+
+  const kept: CrossHighlightedDatum[] = [];
+  const rest: CrossHighlightedDatum[] = [];
+  for (let i = 0; i < data.length; i++) {
+    const item = data[i];
+    if (keptKeys.has(item.key)) {
+      kept.push(item);
+    } else {
+      rest.push(item);
+    }
+  }
+
+  if (!includeOther || rest.length === 0) {
+    return kept;
+  }
+
+  let value = 0;
+  let baselineValue = 0;
+  let count = 0;
+  let baselineCount = 0;
+  let filteredCount = 0;
+  let remainderValue = 0;
+  let isHighlighted = false;
+
+  if (aggregation === 'average') {
+    let weightedSum = 0;
+    let baseWeightedSum = 0;
+    for (const item of rest) {
+      weightedSum += item.value * item.filteredCount;
+      baseWeightedSum += item.baselineValue * item.baselineCount;
+      count += item.count;
+      baselineCount += item.baselineCount;
+      filteredCount += item.filteredCount;
+      if (item.isHighlighted) isHighlighted = true;
+    }
+    value = filteredCount > 0 ? weightedSum / filteredCount : 0;
+    baselineValue = baselineCount > 0 ? baseWeightedSum / baselineCount : 0;
+  } else if (aggregation === 'min') {
+    let minVal = Infinity;
+    let minBase = Infinity;
+    for (const item of rest) {
+      if (item.filteredCount > 0 && item.value < minVal) minVal = item.value;
+      if (item.baselineCount > 0 && item.baselineValue < minBase) minBase = item.baselineValue;
+      count += item.count;
+      baselineCount += item.baselineCount;
+      filteredCount += item.filteredCount;
+      if (item.isHighlighted) isHighlighted = true;
+    }
+    value = Number.isFinite(minVal) ? minVal : 0;
+    baselineValue = Number.isFinite(minBase) ? minBase : 0;
+  } else if (aggregation === 'max') {
+    let maxVal = -Infinity;
+    let maxBase = -Infinity;
+    for (const item of rest) {
+      if (item.filteredCount > 0 && item.value > maxVal) maxVal = item.value;
+      if (item.baselineCount > 0 && item.baselineValue > maxBase) maxBase = item.baselineValue;
+      count += item.count;
+      baselineCount += item.baselineCount;
+      filteredCount += item.filteredCount;
+      if (item.isHighlighted) isHighlighted = true;
+    }
+    value = Number.isFinite(maxVal) ? maxVal : 0;
+    baselineValue = Number.isFinite(maxBase) ? maxBase : 0;
+  } else {
+    for (const item of rest) {
+      value += item.value;
+      baselineValue += item.baselineValue;
+      remainderValue += item.remainderValue;
+      count += item.count;
+      baselineCount += item.baselineCount;
+      filteredCount += item.filteredCount;
+      if (item.isHighlighted) isHighlighted = true;
+    }
+  }
+
+  return [
+    ...kept,
+    {
+      key: '__other__',
+      label: `Other (${rest.length})`,
+      sortOrder: 'zzz___other__',
+      value,
+      count,
+      baselineValue,
+      baselineCount,
+      remainderValue,
+      filteredCount,
+      isHighlighted,
+    },
+  ];
 }
 
 export function formatMetricValue(

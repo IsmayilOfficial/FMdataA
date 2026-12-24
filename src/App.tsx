@@ -102,6 +102,7 @@ import {
   importReportJson,
 } from './utils/exporters';
 import { GRID_COLUMNS, autoLayoutVisuals, calculateSnappedColumn } from './utils/gridSnapping';
+import { duplicateReportPage, moveReportPage } from './utils/pageOps';
 import { GlobalColorSchemeId, isGlobalColorSchemeId } from './utils/palettes';
 import { getSampleDataset } from './utils/sampleData';
 import {
@@ -2667,6 +2668,28 @@ export default function App() {
     setSelectedVisualId(null);
   };
 
+  const handleDuplicatePage = (pageId: string) => {
+    recordUndoPoint();
+    setReport((prev) => {
+      const { pages: nextPages, duplicatedPageId } = duplicateReportPage(prev.pages, pageId);
+      if (!duplicatedPageId) return prev;
+      return {
+        ...prev,
+        pages: nextPages,
+        activePageId: duplicatedPageId,
+      };
+    });
+    setSelectedVisualId(null);
+  };
+
+  const handleMovePage = (pageId: string, direction: -1 | 1) => {
+    recordUndoPoint();
+    setReport((prev) => ({
+      ...prev,
+      pages: moveReportPage(prev.pages, pageId, direction),
+    }));
+  };
+
   // Exports & JSON import
   const handleExportCsv = () => {
     if (!hasData || filteredRowsList.length === 0) return;
@@ -3687,6 +3710,8 @@ export default function App() {
                   setSelectedVisualId(null);
                 }}
                 onAddPage={handleAddPage}
+                onDuplicatePage={handleDuplicatePage}
+                onMovePage={handleMovePage}
                 onRenamePage={handleRenamePage}
                 onRemovePage={handleRemovePage}
               />

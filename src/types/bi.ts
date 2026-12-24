@@ -105,6 +105,10 @@ export interface VisualConfig {
   showTooltip?: boolean;
   showDataLabels?: boolean;
   showKpiPeriodComparison?: boolean;
+  topNLimit?: number;
+  groupOtherBucket?: boolean;
+  note?: string;
+  noteCollapsed?: boolean;
   seasonalityDetection?: boolean;
   sortMode?: SortMode;
   colSpan: number; // 3, 4, 6, 8, 9, 12 out of 12

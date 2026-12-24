@@ -1,4 +1,4 @@
-import { ArrowDownRight, ArrowUpRight, Check, ChevronRight, GripVertical, Maximize2, Minus, RotateCcw, Search, Sparkles, Table2, Target, Trash2, X } from 'lucide-react';
+import { ArrowDownRight, ArrowUpRight, Check, ChevronDown, ChevronRight, ChevronUp, GripVertical, Maximize2, Minus, Pencil, RotateCcw, Search, Sparkles, StickyNote, Table2, Target, Trash2, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Area,
@@ -610,8 +610,16 @@ export function VisualCard({
   const [hasEntered, setHasEntered] = useState(false);
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState(visual.title);
+  const [editingNote, setEditingNote] = useState(false);
+  const [noteDraft, setNoteDraft] = useState(visual.note ?? '');
   const [slicerSearch, setSlicerSearch] = useState('');
   const [isResizing, setIsResizing] = useState(false);
+
+  useEffect(() => {
+    if (!editingNote) {
+      setNoteDraft(visual.note ?? '');
+    }
+  }, [visual.id, visual.note, editingNote]);
   const [workerAggResult, setWorkerAggResult] = useState<VisualAggregationResult | null>(null);
   const [isComputingWorker, setIsComputingWorker] = useState(false);
   const [hoveredHeatmapCell, setHoveredHeatmapCell] = useState<{
@@ -817,7 +825,7 @@ export function VisualCard({
     key: string,
     event?: { ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean }
   ) => {
-    if (!effectiveCategoryField) return;
+    if (!effectiveCategoryField || key === '__other__') return;
     if (canDrill && (effectiveDateGranularity === 'year' || effectiveDateGranularity === 'quarter')) {
       const nextDrill = advanceDrillPath(visual.drillPath, key, effectiveDateGranularity);
       if (nextDrill) {
@@ -937,6 +945,8 @@ export function VisualCard({
         aggregation: visual.aggregation,
         granularity: effectiveDateGranularity,
         drillPath: visual.drillPath,
+        topNLimit: visual.topNLimit,
+        groupOtherBucket: visual.groupOtherBucket,
       }),
     [
       datasetKey,
@@ -946,6 +956,8 @@ export function VisualCard({
       visual.aggregation,
       effectiveDateGranularity,
       visual.drillPath,
+      visual.topNLimit,
+      visual.groupOtherBucket,
     ]
   );
 
@@ -2404,7 +2416,7 @@ export function VisualCard({
     }
 
     if (visual.type === 'bar') {
-      const slicedBarData = chartData.slice(0, 15);
+      const slicedBarData = chartData.slice(0, Math.max(15, (visual.topNLimit ?? 0) + 1));
       const showStackedRemainder =
         hasCrossHighlight && slicedBarData.some((d) => d.remainderValue > 0);
       return (
@@ -3155,7 +3167,7 @@ export function VisualCard({
     }
 
     if (visual.type === 'pie') {
-      const pieData = chartData.slice(0, 10);
+      const pieData = chartData.slice(0, Math.max(10, (visual.topNLimit ?? 0) + 1));
       const pieDataKey = hasCrossHighlight && hasSameFieldHighlight ? 'baselineValue' : 'value';
       return (
         <div className="flex h-full flex-col sm:flex-row">
@@ -3414,7 +3426,6 @@ export function VisualCard({
     );
   };
 
-  const bodyHeight = Math.max(100, visual.height - 46);
   const bgOpacityPct = Math.max(0, Math.min(100, visual.backgroundOpacity ?? 100));
   const bgAlpha = bgOpacityPct / 100;
   const cardBackgroundColor = isDark
@@ -3593,6 +3604,51 @@ export function VisualCard({
               Clear ({selectedKeys.size})
             </button>
           )}
+          {(!isReadOnly || Boolean(visual.note?.trim())) && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onSelect(visual.id);
+                if (visual.note?.trim()) {
+                  if (editingNote) {
+                    setEditingNote(false);
+                  } else {
+                    onUpdate(visual.id, { noteCollapsed: !visual.noteCollapsed });
+                  }
+                } else if (!isReadOnly) {
+                  setNoteDraft('');
+                  setEditingNote((prev) => !prev);
+                }
+              }}
+              aria-label={
+                visual.note?.trim()
+                  ? visual.noteCollapsed
+                    ? `Show commentary note for ${visual.title}`
+                    : `Collapse commentary note for ${visual.title}`
+                  : `Add commentary note to ${visual.title}`
+              }
+              aria-expanded={
+                visual.note?.trim() ? !visual.noteCollapsed : editingNote
+              }
+              title={
+                visual.note?.trim()
+                  ? visual.noteCollapsed
+                    ? 'Show commentary note'
+                    : 'Collapse commentary note'
+                  : 'Add commentary note'
+              }
+              className={`rounded p-1 transition-opacity focus-visible:opacity-100 ${
+                visual.note?.trim()
+                  ? !visual.noteCollapsed
+                    ? 'bg-amber-50 text-amber-600 opacity-100 hover:bg-amber-100 dark:bg-amber-950/60 dark:text-amber-300 dark:hover:bg-amber-900/60'
+                    : 'text-amber-500 opacity-85 hover:bg-amber-50 hover:text-amber-600 dark:text-amber-400 dark:hover:bg-amber-950/50'
+                  : 'text-slate-400 opacity-60 hover:bg-slate-100 hover:text-slate-700 group-hover:opacity-100 dark:hover:bg-slate-800 dark:hover:text-slate-200'
+              }`}
+            >
+              <StickyNote className="h-3.5 w-3.5" />
+            </button>
+          )}
           {!isReadOnly && onExplainChart && (
             <button
               type="button"
@@ -3652,8 +3708,120 @@ export function VisualCard({
         </div>
       </div>
 
+      {/* Collapsible commentary note banner */}
+      {editingNote && !isReadOnly ? (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          onKeyDown={(e) => e.stopPropagation()}
+          className="shrink-0 border-b border-amber-200/80 bg-amber-50/75 px-3 py-2 dark:border-amber-800/60 dark:bg-amber-950/30"
+        >
+          <textarea
+            rows={2}
+            autoFocus
+            value={noteDraft}
+            onChange={(e) => setNoteDraft(e.target.value)}
+            placeholder="Add analyst or executive commentary..."
+            aria-label={`Commentary note for ${visual.title}`}
+            className="w-full resize-none rounded border border-amber-300 bg-white px-2 py-1 text-xs text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none dark:border-amber-700/70 dark:bg-slate-900 dark:text-slate-100"
+          />
+          <div className="mt-1.5 flex items-center justify-end gap-1.5">
+            {visual.note?.trim() && (
+              <button
+                type="button"
+                onClick={() => {
+                  onUpdate(visual.id, { note: undefined, noteCollapsed: false });
+                  setNoteDraft('');
+                  setEditingNote(false);
+                }}
+                className="mr-auto rounded px-2 py-0.5 text-[11px] font-medium text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/50"
+              >
+                Clear
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setNoteDraft(visual.note ?? '');
+                setEditingNote(false);
+              }}
+              className="rounded px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:bg-slate-200/70 dark:text-slate-300 dark:hover:bg-slate-800"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const trimmed = noteDraft.trim();
+                onUpdate(visual.id, {
+                  note: trimmed || undefined,
+                  noteCollapsed: false,
+                });
+                setEditingNote(false);
+              }}
+              className="rounded bg-blue-600 px-2.5 py-0.5 text-[11px] font-medium text-white hover:bg-blue-700"
+            >
+              Save
+            </button>
+          </div>
+        </div>
+      ) : visual.note?.trim() ? (
+        visual.noteCollapsed ? (
+          <div
+            onClick={(e) => {
+              e.stopPropagation();
+              onUpdate(visual.id, { noteCollapsed: false });
+            }}
+            className="flex shrink-0 cursor-pointer items-center justify-between gap-2 border-b border-amber-200/60 bg-amber-50/45 px-3 py-1 text-[11px] text-amber-900 hover:bg-amber-50/80 dark:border-amber-800/40 dark:bg-amber-950/20 dark:text-amber-200 dark:hover:bg-amber-950/35"
+          >
+            <span className="flex min-w-0 items-center gap-1.5">
+              <StickyNote className="h-3 w-3 shrink-0 text-amber-500 dark:text-amber-400" />
+              <span className="truncate">{visual.note.trim()}</span>
+            </span>
+            <span className="flex shrink-0 items-center gap-1 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+              Show note
+              <ChevronDown className="h-3 w-3" />
+            </span>
+          </div>
+        ) : (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex shrink-0 items-start justify-between gap-2 border-b border-amber-200/70 bg-amber-50/65 px-3 py-1.5 dark:border-amber-800/50 dark:bg-amber-950/25"
+          >
+            <div className="flex min-w-0 items-start gap-1.5 text-xs leading-snug text-slate-700 dark:text-slate-200">
+              <StickyNote className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-500 dark:text-amber-400" />
+              <p className="min-w-0 break-words whitespace-pre-wrap">{visual.note.trim()}</p>
+            </div>
+            <div className="flex shrink-0 items-center gap-0.5">
+              {!isReadOnly && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNoteDraft(visual.note ?? '');
+                    setEditingNote(true);
+                  }}
+                  aria-label={`Edit commentary note for ${visual.title}`}
+                  title="Edit commentary note"
+                  className="rounded p-1 text-slate-500 hover:bg-amber-100/80 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-amber-900/50 dark:hover:text-slate-100"
+                >
+                  <Pencil className="h-3 w-3" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onUpdate(visual.id, { noteCollapsed: true })}
+                aria-label={`Collapse commentary note for ${visual.title}`}
+                title="Collapse note"
+                className="rounded p-1 text-slate-500 hover:bg-amber-100/80 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-amber-900/50 dark:hover:text-slate-100"
+              >
+                <ChevronUp className="h-3 w-3" />
+              </button>
+            </div>
+          </div>
+        )
+      ) : null}
+
       {/* Body */}
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-1.5" style={{ height: `${bodyHeight}px` }}>
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-1.5">
         {canDrill && (
           <nav
             aria-label="Date drill-down path"

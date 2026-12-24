@@ -601,6 +601,13 @@ export function SettingsPanel({
     selectedVisual.type !== 'gauge' &&
     selectedVisual.type !== 'scatter' &&
     !isCorrelationHeatmap;
+  const showTopNLimit =
+    selectedVisual.type === 'bar' ||
+    selectedVisual.type === 'column' ||
+    selectedVisual.type === 'pie' ||
+    selectedVisual.type === 'treemap' ||
+    selectedVisual.type === 'funnel' ||
+    selectedVisual.type === 'table';
 
   const handleResetToDefaults = () => {
     const type = selectedVisual.type;
@@ -700,6 +707,10 @@ export function SettingsPanel({
       showKpiPeriodComparison: true,
       seasonalityDetection: false,
       sortMode: defaultSortMode,
+      topNLimit: undefined,
+      groupOtherBucket: true,
+      note: undefined,
+      noteCollapsed: false,
       colSpan: layout.colSpan,
       colStart: undefined,
       height: layout.height,
@@ -779,6 +790,30 @@ export function SettingsPanel({
             value={selectedVisual.title}
             onChange={(e) => onUpdateVisual(selectedVisual.id, { title: e.target.value })}
             className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+          />
+        </div>
+
+        {/* Card Commentary Note */}
+        <div>
+          <label
+            htmlFor="vis-note-input"
+            className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300"
+          >
+            Commentary note
+          </label>
+          <textarea
+            id="vis-note-input"
+            rows={2}
+            value={selectedVisual.note ?? ''}
+            onChange={(e) => {
+              const val = e.target.value;
+              onUpdateVisual(selectedVisual.id, {
+                note: val.trim() ? val : undefined,
+                ...(val.trim() ? {} : { noteCollapsed: false }),
+              });
+            }}
+            placeholder="Optional analyst or executive takeaway..."
+            className="w-full resize-y rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
           />
         </div>
 
@@ -1129,6 +1164,51 @@ export function SettingsPanel({
               <option value="value-asc">Value (low to high)</option>
               <option value="label-asc">Label / Date (A–Z)</option>
             </select>
+          </div>
+        )}
+
+        {/* Top N Category Limit */}
+        {showTopNLimit && (
+          <div className="space-y-2 rounded-md border border-slate-200 p-2.5 dark:border-slate-700">
+            <div>
+              <label
+                htmlFor="vis-topn-select"
+                className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300"
+              >
+                Category limit
+              </label>
+              <select
+                id="vis-topn-select"
+                value={selectedVisual.topNLimit ?? 0}
+                onChange={(e) => {
+                  const limit = Number(e.target.value);
+                  onUpdateVisual(selectedVisual.id, {
+                    topNLimit: limit > 0 ? limit : undefined,
+                  });
+                }}
+                className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+              >
+                <option value={0}>All categories</option>
+                <option value={5}>Top 5</option>
+                <option value={10}>Top 10</option>
+                <option value={20}>Top 20</option>
+              </select>
+            </div>
+            {(selectedVisual.topNLimit ?? 0) > 0 && (
+              <label className="flex cursor-pointer items-center justify-between text-xs text-slate-600 dark:text-slate-300">
+                <span>Group remaining into &ldquo;Other&rdquo;</span>
+                <input
+                  type="checkbox"
+                  checked={selectedVisual.groupOtherBucket ?? true}
+                  onChange={(e) =>
+                    onUpdateVisual(selectedVisual.id, {
+                      groupOtherBucket: e.target.checked,
+                    })
+                  }
+                  className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                />
+              </label>
+            )}
           </div>
         )}
 
