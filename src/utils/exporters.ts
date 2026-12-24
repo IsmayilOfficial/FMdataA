@@ -103,6 +103,12 @@ function formatFilterSummaryLine(filter: ActiveFilter): string {
     const label = getRelativeDatePresetLabel(filter.relativePreset);
     return filter.anchorDate ? `${filter.field}: ${label} (anchor ${filter.anchorDate})` : `${filter.field}: ${label}`;
   }
+  if (filter.dateRange) {
+    return `${filter.field}: ${filter.dateRange.start || '…'} → ${filter.dateRange.end || '…'}`;
+  }
+  if (filter.numericRange) {
+    return `${filter.field}: ${filter.numericRange.min.toLocaleString()} – ${filter.numericRange.max.toLocaleString()}`;
+  }
   return `${filter.field}: ${filter.values.join(', ')}`;
 }
 

@@ -1,4 +1,4 @@
-import { Check, ChevronRight, GripVertical, Maximize2, RotateCcw, Search, Sparkles, Table2, Target, Trash2, X } from 'lucide-react';
+import { ArrowDownRight, ArrowUpRight, Check, ChevronRight, GripVertical, Maximize2, Minus, RotateCcw, Search, Sparkles, Table2, Target, Trash2, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Area,
@@ -53,6 +53,7 @@ import {
 import {
   AnomalyMethod,
   advanceDrillPath,
+  computeKpiPeriodComparison,
   computeTrendRegression,
   detectAnomaliesIQR,
   detectLineAnomalies,
@@ -635,7 +636,12 @@ export function VisualCard({
   const externalFilters = useMemo(
     () =>
       filters.filter(
-        (f) => f.sourceVisualId !== visual.id && (f.values.length > 0 || Boolean(f.relativePreset))
+        (f) =>
+          f.sourceVisualId !== visual.id &&
+          (f.values.length > 0 ||
+            Boolean(f.relativePreset) ||
+            Boolean(f.numericRange) ||
+            Boolean(f.dateRange))
       ),
     [filters, visual.id]
   );
@@ -915,6 +921,12 @@ export function VisualCard({
       : columnFormats[effectiveValueField];
 
   const shouldAnimateChart = !disableCountUp && !prefersReducedMotion();
+  const showDataLabels = Boolean(visual.showDataLabels);
+  const formatDataLabel = (val: unknown): string => {
+    const num = Number(val);
+    if (!Number.isFinite(num)) return '';
+    return formatMetricValue(num, visual.aggregation, true, activeColumnFormat);
+  };
   const chartMotionKey = useMemo(
     () =>
       buildChartMotionKey({
@@ -974,6 +986,8 @@ export function VisualCard({
         : null;
       const hasSparkline = chartData.length >= 2;
       const sparkGradId = `kpi_spark_${visual.id.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+      const periodComparison =
+        (visual.showKpiPeriodComparison ?? true) ? computeKpiPeriodComparison(chartData) : null;
 
       return (
         <div className="flex h-full flex-col justify-between gap-1 px-4 py-2.5">
@@ -993,6 +1007,35 @@ export function VisualCard({
               {formattedBaseline && (
                 <span className="font-mono text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
                   of {formattedBaseline}
+                </span>
+              )}
+              {periodComparison && (
+                <span
+                  aria-label={`Period comparison vs ${periodComparison.previousLabel}`}
+                  title={`${periodComparison.previousLabel}: ${formatMetricValue(periodComparison.previousValue, visual.aggregation, false, activeColumnFormat)} → ${periodComparison.currentLabel}: ${formatMetricValue(periodComparison.currentValue, visual.aggregation, false, activeColumnFormat)}`}
+                  className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums ${
+                    periodComparison.direction === 'up'
+                      ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                      : periodComparison.direction === 'down'
+                        ? 'bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                        : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                  }`}
+                >
+                  {periodComparison.direction === 'up' ? (
+                    <ArrowUpRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  ) : periodComparison.direction === 'down' ? (
+                    <ArrowDownRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <Minus className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  )}
+                  <span>
+                    {periodComparison.deltaPercent !== null
+                      ? `${periodComparison.deltaPercent > 0 ? '+' : ''}${periodComparison.deltaPercent.toFixed(1)}%`
+                      : `${periodComparison.deltaValue > 0 ? '+' : ''}${formatMetricValue(periodComparison.deltaValue, visual.aggregation, true, activeColumnFormat)}`}
+                  </span>
+                  <span className="font-sans text-[10px] font-normal opacity-80">
+                    vs {periodComparison.previousLabel}
+                  </span>
                 </span>
               )}
             </div>
@@ -1616,6 +1659,15 @@ export function VisualCard({
                       style={getStaggerStyle(rowIdx, shouldAnimateChart, 22, 18)}
                     />
                   ))}
+                  {showDataLabels && idx === stackedSeriesKeys.length - 1 && (
+                    <LabelList
+                      dataKey="total"
+                      position="top"
+                      fill={axisTickColor}
+                      fontSize={10}
+                      formatter={formatDataLabel}
+                    />
+                  )}
                 </Bar>
               );
             })}
@@ -1765,6 +1817,15 @@ export function VisualCard({
                   style={getStaggerStyle(idx, shouldAnimateChart)}
                 />
               ))}
+              {showDataLabels && (
+                <LabelList
+                  dataKey="barValue"
+                  position="top"
+                  fill={axisTickColor}
+                  fontSize={10}
+                  formatter={formatDataLabel}
+                />
+              )}
             </Bar>
             {hasCrossHighlight && (
               <Line
@@ -2055,6 +2116,15 @@ export function VisualCard({
                   />
                 );
               })}
+              {showDataLabels && (
+                <LabelList
+                  dataKey="delta"
+                  position="top"
+                  fill={axisTickColor}
+                  fontSize={10}
+                  formatter={formatDataLabel}
+                />
+              )}
             </Bar>
           </BarChart>
         </ResponsiveContainer>
@@ -2192,8 +2262,13 @@ export function VisualCard({
                 position="right"
                 fill={axisTickColor}
                 stroke="none"
-                dataKey="label"
+                dataKey={showDataLabels ? 'value' : 'label'}
                 fontSize={11}
+                formatter={
+                  showDataLabels
+                    ? (v: unknown) => formatDataLabel(v)
+                    : undefined
+                }
               />
               {funnelNodes.map((entry, idx) => (
                 <Cell
@@ -2215,7 +2290,11 @@ export function VisualCard({
         hasCrossHighlight && chartData.some((d) => d.remainderValue > 0);
       return (
         <ResponsiveContainer width="100%" height="100%">
-          <BarChart key={chartMotionKey} data={chartData} margin={{ top: 10, right: 12, left: 4, bottom: 20 }}>
+          <BarChart
+            key={chartMotionKey}
+            data={chartData}
+            margin={{ top: showDataLabels ? 20 : 10, right: 12, left: 4, bottom: 20 }}
+          >
             <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={gridStroke} />
             <XAxis
               dataKey="label"
@@ -2268,6 +2347,15 @@ export function VisualCard({
                   style={getStaggerStyle(idx, shouldAnimateChart)}
                 />
               ))}
+              {showDataLabels && (
+                <LabelList
+                  dataKey="value"
+                  position="top"
+                  fill={axisTickColor}
+                  fontSize={10}
+                  formatter={formatDataLabel}
+                />
+              )}
             </Bar>
             {showStackedRemainder && (
               <Bar
@@ -2325,7 +2413,7 @@ export function VisualCard({
             key={chartMotionKey}
             data={slicedBarData}
             layout="vertical"
-            margin={{ top: 6, right: 16, left: 6, bottom: 6 }}
+            margin={{ top: 6, right: showDataLabels ? 52 : 16, left: 6, bottom: 6 }}
           >
             <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke={gridStroke} />
             <XAxis
@@ -2378,6 +2466,15 @@ export function VisualCard({
                   style={getStaggerStyle(idx, shouldAnimateChart)}
                 />
               ))}
+              {showDataLabels && (
+                <LabelList
+                  dataKey="value"
+                  position="right"
+                  fill={axisTickColor}
+                  fontSize={10}
+                  formatter={formatDataLabel}
+                />
+              )}
             </Bar>
             {showStackedRemainder && (
               <Bar
@@ -2998,7 +3095,17 @@ export function VisualCard({
                       />
                     );
                   }}
-                />
+                >
+                  {showDataLabels && (
+                    <LabelList
+                      dataKey="highlightValue"
+                      position="top"
+                      fill={axisTickColor}
+                      fontSize={10}
+                      formatter={formatDataLabel}
+                    />
+                  )}
+                </Line>
                 {showTrendLine && chartData.length > 1 && (
                   <Line
                     type={trendLineType === 'linear' ? 'linear' : 'monotone'}
@@ -3071,9 +3178,16 @@ export function VisualCard({
                   cx="50%"
                   cy="50%"
                   innerRadius={visual.donut ? '52%' : 0}
-                  outerRadius="82%"
+                  outerRadius={showDataLabels ? '72%' : '82%'}
                   paddingAngle={visual.donut ? 2 : 1}
                   isAnimationActive={false}
+                  labelLine={showDataLabels}
+                  label={
+                    showDataLabels
+                      ? ({ percent, value }) =>
+                          `${formatDataLabel(value)} (${Math.round((percent ?? 0) * 100)}%)`
+                      : false
+                  }
                   className={canHighlightOnClick ? 'cursor-pointer' : undefined}
                   onClick={(_entry, index, e) => {
                     e?.stopPropagation?.();

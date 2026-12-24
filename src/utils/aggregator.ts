@@ -37,6 +37,7 @@ import {
 } from './expressionParser';
 import {
   isDateValueWithinRange,
+  resolveCustomDateRange,
   resolveRelativeDateRange,
 } from './relativeDates';
 
@@ -136,6 +137,15 @@ function inferColumnDayFirst(rows: DataRow[], fieldName: string): boolean {
   return detectDateOrderForValues(samples);
 }
 
+export function isFilterConfigActive(filter: ActiveFilter): boolean {
+  return (
+    filter.values.length > 0 ||
+    Boolean(filter.relativePreset) ||
+    Boolean(filter.numericRange) ||
+    Boolean(filter.dateRange)
+  );
+}
+
 export function filterCompatibleVisualFilters(
   filters: ActiveFilter[],
   columns: ColumnSchema[],
@@ -144,7 +154,7 @@ export function filterCompatibleVisualFilters(
   if (filters.length === 0 || columns.length === 0) return [];
   const colNameSet = new Set(columns.map((c) => c.name));
   return filters.filter((f) => {
-    if (f.values.length === 0 && !f.relativePreset) return false;
+    if (!isFilterConfigActive(f)) return false;
     if (!colNameSet.has(f.field)) return false;
     if (pageId && f.pageId && !f.isGlobal && f.pageId !== pageId) return false;
     return true;
@@ -192,7 +202,7 @@ export function filterRows(
 ): DataRow[] {
   const colTypeMap = new Map(columns.map((c) => [c.name, c.type]));
   const isFilterActive = (f: ActiveFilter) =>
-    (f.values.length > 0 || Boolean(f.relativePreset)) && colTypeMap.has(f.field);
+    isFilterConfigActive(f) && colTypeMap.has(f.field);
 
   const applicable = excludeVisualId
     ? filters.filter((f) => f.sourceVisualId !== excludeVisualId && isFilterActive(f))
@@ -205,6 +215,14 @@ export function filterRows(
     const dayFirst = colType === 'date' ? inferColumnDayFirst(rows, filter.field) : false;
     const relativeBounds = filter.relativePreset
       ? resolveRelativeDateRange(filter.relativePreset, filter.anchorDate)
+      : filter.dateRange
+        ? resolveCustomDateRange(filter.dateRange.start, filter.dateRange.end)
+        : null;
+    const numericBounds = filter.numericRange
+      ? {
+          min: Math.min(filter.numericRange.min, filter.numericRange.max),
+          max: Math.max(filter.numericRange.min, filter.numericRange.max),
+        }
       : null;
     return {
       field: filter.field,
@@ -213,6 +231,7 @@ export function filterRows(
       dayFirst,
       valueSet: new Set(filter.values),
       relativeBounds,
+      numericBounds,
     };
   });
 
@@ -230,6 +249,19 @@ export function filterRows(
             f.relativeBounds.end,
             f.dayFirst
           )
+        ) {
+          matchesAll = false;
+          break;
+        }
+        continue;
+      }
+      if (f.numericBounds) {
+        const parsedNum = parseNumericValue(row[f.field]);
+        if (
+          parsedNum === null ||
+          !Number.isFinite(parsedNum) ||
+          parsedNum < f.numericBounds.min - 1e-9 ||
+          parsedNum > f.numericBounds.max + 1e-9
         ) {
           matchesAll = false;
           break;
@@ -1838,3 +1870,50 @@ export function extractCategoricalValueCounts(
     (a, b) => b.count - a.count || a.label.localeCompare(b.label, undefined, { numeric: true })
   );
 }
+
+export interface NumericColumnRange {
+  min: number;
+  max: number;
+  count: number;
+  step: number;
+}
+
+export function computeNumericColumnRange(
+  rows: DataRow[],
+  field: string
+): NumericColumnRange | null {
+  if (!field || rows.length === 0) return null;
+  let min = Infinity;
+  let max = -Infinity;
+  let count = 0;
+  let hasFractions = false;
+
+  for (let i = 0; i < rows.length; i++) {
+    const parsed = parseNumericValue(rows[i][field]);
+    if (parsed === null || !Number.isFinite(parsed)) continue;
+    if (parsed < min) min = parsed;
+    if (parsed > max) max = parsed;
+    if (Math.abs(parsed - Math.round(parsed)) > 1e-6) {
+      hasFractions = true;
+    }
+    count++;
+  }
+
+  if (count === 0 || !Number.isFinite(min) || !Number.isFinite(max)) return null;
+  const span = max - min;
+  let step = 1;
+  if (span <= 0) {
+    step = 1;
+  } else if (hasFractions && span <= 2) {
+    step = 0.01;
+  } else if (hasFractions && span <= 20) {
+    step = 0.1;
+  } else {
+    step = Math.max(hasFractions ? 0.01 : 1, Number((span / 100).toPrecision(2)));
+    if (!hasFractions && step >= 1) {
+      step = Math.round(step);
+    }
+  }
+  return { min, max, count, step };
+}
+

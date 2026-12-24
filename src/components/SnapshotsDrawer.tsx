@@ -240,7 +240,11 @@ export function SnapshotsDrawer({
                           {f.field}:{' '}
                           {f.relativePreset
                             ? getRelativeDatePresetLabel(f.relativePreset)
-                            : f.values.join(', ')}
+                            : f.dateRange
+                              ? `${f.dateRange.start || '…'} → ${f.dateRange.end || '…'}`
+                              : f.numericRange
+                                ? `${f.numericRange.min.toLocaleString()} – ${f.numericRange.max.toLocaleString()}`
+                                : f.values.join(', ')}
                         </span>
                       ))
                     )}

@@ -2274,14 +2274,16 @@ export default function App() {
   ) => {
     if (!field) return;
     const sourceVisualId = `filterbar_rel:${field}`;
+    const customDateSourceId = `filterbar_daterange:${field}`;
     const filterId = `flt_rel_${field}`;
     recordUndoPoint();
     setReport((prev) => {
-      const existing = prev.filters.find((f) => f.sourceVisualId === sourceVisualId);
+      const remaining = prev.filters.filter((f) => f.sourceVisualId !== customDateSourceId);
+      const existing = remaining.find((f) => f.sourceVisualId === sourceVisualId);
       if (preset === null) {
         return {
           ...prev,
-          filters: prev.filters.filter((f) => f.sourceVisualId !== sourceVisualId),
+          filters: remaining.filter((f) => f.sourceVisualId !== sourceVisualId),
         };
       }
       const nextFilter: ActiveFilter = {
@@ -2294,6 +2296,93 @@ export default function App() {
         values: [preset],
         relativePreset: preset,
         anchorDate,
+      };
+      if (existing) {
+        return {
+          ...prev,
+          filters: remaining.map((f) =>
+            f.sourceVisualId === sourceVisualId ? nextFilter : f
+          ),
+        };
+      }
+      return {
+        ...prev,
+        filters: [...remaining, nextFilter],
+      };
+    });
+  };
+
+  const handleApplyCustomDateRangeFilter = (
+    field: string,
+    range: { start: string; end: string } | null
+  ) => {
+    if (!field) return;
+    const sourceVisualId = `filterbar_daterange:${field}`;
+    const relSourceId = `filterbar_rel:${field}`;
+    const filterId = `flt_daterange_${field}`;
+    recordUndoPoint();
+    setReport((prev) => {
+      const remaining = prev.filters.filter((f) => f.sourceVisualId !== relSourceId);
+      const existing = remaining.find((f) => f.sourceVisualId === sourceVisualId);
+      if (!range || (!range.start && !range.end)) {
+        return {
+          ...prev,
+          filters: remaining.filter((f) => f.sourceVisualId !== sourceVisualId),
+        };
+      }
+      const nextFilter: ActiveFilter = {
+        id: existing?.id ?? filterId,
+        sourceVisualId,
+        pageId: existing?.pageId ?? activePage.id,
+        isGlobal: existing?.isGlobal ?? false,
+        field,
+        granularity: 'full',
+        values: [],
+        dateRange: { start: range.start, end: range.end },
+      };
+      if (existing) {
+        return {
+          ...prev,
+          filters: remaining.map((f) =>
+            f.sourceVisualId === sourceVisualId ? nextFilter : f
+          ),
+        };
+      }
+      return {
+        ...prev,
+        filters: [...remaining, nextFilter],
+      };
+    });
+  };
+
+  const handleApplyNumericRangeFilter = (
+    field: string,
+    range: { min: number; max: number } | null
+  ) => {
+    if (!field) return;
+    const sourceVisualId = `filterbar_num:${field}`;
+    const filterId = `flt_num_${field}`;
+    recordUndoPoint();
+    setReport((prev) => {
+      const existing = prev.filters.find((f) => f.sourceVisualId === sourceVisualId);
+      if (!range) {
+        return {
+          ...prev,
+          filters: prev.filters.filter((f) => f.sourceVisualId !== sourceVisualId),
+        };
+      }
+      const nextFilter: ActiveFilter = {
+        id: existing?.id ?? filterId,
+        sourceVisualId,
+        pageId: existing?.pageId ?? activePage.id,
+        isGlobal: existing?.isGlobal ?? false,
+        field,
+        granularity: 'full',
+        values: [],
+        numericRange: {
+          min: Math.min(range.min, range.max),
+          max: Math.max(range.min, range.max),
+        },
       };
       if (existing) {
         return {
@@ -2320,9 +2409,21 @@ export default function App() {
           if (f.relativePreset || value.startsWith('__rel:')) {
             return { ...f, values: [], relativePreset: undefined };
           }
+          if (f.dateRange || value === '__daterange__') {
+            return { ...f, values: [], dateRange: undefined };
+          }
+          if (f.numericRange || value === '__numrange__') {
+            return { ...f, values: [], numericRange: undefined };
+          }
           return { ...f, values: f.values.filter((v) => v !== value) };
         })
-        .filter((f) => f.values.length > 0 || Boolean(f.relativePreset)),
+        .filter(
+          (f) =>
+            f.values.length > 0 ||
+            Boolean(f.relativePreset) ||
+            Boolean(f.dateRange) ||
+            Boolean(f.numericRange)
+        ),
     }));
   };
 
@@ -3346,6 +3447,8 @@ export default function App() {
                     handleToggleFilter(`filterbar:${field}`, field, 'full', value)
                   }
                   onApplyRelativeDateFilter={handleApplyRelativeDateFilter}
+                  onApplyCustomDateRangeFilter={handleApplyCustomDateRangeFilter}
+                  onApplyNumericRangeFilter={handleApplyNumericRangeFilter}
                   onRemoveFilterValue={handleRemoveFilterValue}
                   onToggleFilterGlobal={handleToggleFilterGlobal}
                   onToggleAllGlobal={handleToggleAllGlobal}

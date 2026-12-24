@@ -1,12 +1,14 @@
 import {
   ArrowDown,
   ArrowUp,
+  BarChart2,
   Check,
   Columns2,
   CopyMinus,
   Eraser,
   ListChecks,
   Replace,
+  Search,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
@@ -25,6 +27,11 @@ import {
 } from '../types/bi';
 import { analyzeDataHealth } from '../utils/dataHealth';
 import { describeCleaningStep } from '../utils/dataModeling';
+import {
+  type ColumnDistributionProfile,
+  computeColumnDistributionProfile,
+  filterDataGridRows,
+} from '../utils/dataProfiler';
 import { computeVirtualWindow } from '../utils/virtualizer';
 import { DataHealthPanel } from './DataHealthPanel';
 import { FieldIcon } from './FieldIcon';
@@ -138,6 +145,11 @@ export function DataTab({
   const [splitDelimiter, setSplitDelimiter] = useState<string>(',');
   const [splitRemoveOriginal, setSplitRemoveOriginal] = useState(false);
 
+  // Quick grid search & distribution sparklines state
+  const [gridSearchQuery, setGridSearchQuery] = useState('');
+  const [gridSearchCol, setGridSearchCol] = useState<string>('__all__');
+  const [showDistributions, setShowDistributions] = useState(true);
+
   useEffect(() => {
     const el = tableScrollRef.current;
     if (!el) return;
@@ -155,23 +167,38 @@ export function DataTab({
       tableScrollRef.current.scrollTop = 0;
     }
     setScrollTop(0);
-  }, [datasetName]);
+  }, [datasetName, gridSearchQuery, gridSearchCol]);
+
+  const filteredGridRows = useMemo(
+    () => filterDataGridRows(rows, columns, gridSearchQuery, gridSearchCol),
+    [rows, columns, gridSearchQuery, gridSearchCol]
+  );
+
+  const columnProfiles = useMemo(() => {
+    if (!showDistributions || dataView !== 'grid') {
+      return new Map<string, ColumnDistributionProfile>();
+    }
+    const sourceRows = gridSearchQuery.trim() ? filteredGridRows : rows;
+    return new Map<string, ColumnDistributionProfile>(
+      columns.map((col) => [col.id, computeColumnDistributionProfile(col, sourceRows)])
+    );
+  }, [showDistributions, dataView, columns, rows, filteredGridRows, gridSearchQuery]);
 
   const virtualWindow = useMemo(
     () =>
       computeVirtualWindow({
-        totalCount: rows.length,
+        totalCount: filteredGridRows.length,
         scrollTop,
         viewportHeight,
         rowHeight: DATA_ROW_HEIGHT,
         overscan: 8,
       }),
-    [rows.length, scrollTop, viewportHeight]
+    [filteredGridRows.length, scrollTop, viewportHeight]
   );
 
   const visibleRows = useMemo(
-    () => rows.slice(virtualWindow.startIndex, virtualWindow.endIndex),
-    [rows, virtualWindow.startIndex, virtualWindow.endIndex]
+    () => filteredGridRows.slice(virtualWindow.startIndex, virtualWindow.endIndex),
+    [filteredGridRows, virtualWindow.startIndex, virtualWindow.endIndex]
   );
 
   const healthSummary = useMemo(
@@ -292,9 +319,13 @@ export function DataTab({
             {datasetName}
           </h2>
           <p className="text-xs text-slate-500 tabular-nums dark:text-slate-400">
-            {rows.length > 0
-              ? `Rows ${(virtualWindow.startIndex + 1).toLocaleString()}–${virtualWindow.endIndex.toLocaleString()} of ${rows.length.toLocaleString()} · ${columns.length} columns`
-              : `0 rows · ${columns.length} columns`}
+            {filteredGridRows.length > 0
+              ? `Rows ${(virtualWindow.startIndex + 1).toLocaleString()}–${virtualWindow.endIndex.toLocaleString()} of ${filteredGridRows.length.toLocaleString()}${
+                  filteredGridRows.length !== rows.length
+                    ? ` (filtered from ${rows.length.toLocaleString()})`
+                    : ''
+                } · ${columns.length} columns`
+              : `0 matching rows (${rows.length.toLocaleString()} total) · ${columns.length} columns`}
             {cleaningSteps.length > 0 &&
               ` · ${cleaningSteps.length} cleaning ${cleaningSteps.length === 1 ? 'step' : 'steps'}`}
           </p>
@@ -331,19 +362,34 @@ export function DataTab({
             </button>
           </div>
           {dataView === 'grid' && (
-            <button
-              type="button"
-              onClick={() => setShowCleanPanel((prev) => !prev)}
-              aria-expanded={showCleanPanel}
-              className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
-                showCleanPanel
-                  ? 'border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-900 dark:bg-blue-950/60 dark:text-blue-300'
-                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
-              }`}
-            >
-              <SlidersHorizontal className="h-3.5 w-3.5" />
-              Clean data
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => setShowDistributions((prev) => !prev)}
+                aria-pressed={showDistributions}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                  showDistributions
+                    ? 'border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-900 dark:bg-blue-950/60 dark:text-blue-300'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
+                }`}
+              >
+                <BarChart2 className="h-3.5 w-3.5" />
+                Distributions
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowCleanPanel((prev) => !prev)}
+                aria-expanded={showCleanPanel}
+                className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
+                  showCleanPanel
+                    ? 'border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-900 dark:bg-blue-950/60 dark:text-blue-300'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
+                }`}
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                Clean data
+              </button>
+            </>
           )}
         </div>
       </div>
@@ -370,35 +416,136 @@ export function DataTab({
       ) : (
       <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
         {/* Virtualized data grid */}
-        <div className="flex min-w-0 flex-1 flex-col overflow-hidden p-4">
+        <div className="flex min-w-0 flex-1 flex-col gap-2.5 overflow-hidden p-4">
+          {/* Quick row search bar */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 flex-1 items-center overflow-hidden rounded-lg border border-slate-200 bg-white focus-within:border-blue-500 sm:max-w-md dark:border-slate-700 dark:bg-slate-900">
+              <select
+                value={gridSearchCol}
+                onChange={(e) => setGridSearchCol(e.target.value)}
+                aria-label="Search scope column"
+                className="max-w-[130px] truncate border-r border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+              >
+                <option value="__all__">All columns</option>
+                {columns.map((col) => (
+                  <option key={col.id} value={col.name}>
+                    {col.name}
+                  </option>
+                ))}
+              </select>
+              <Search className="ml-2.5 h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />
+              <input
+                type="search"
+                value={gridSearchQuery}
+                onChange={(e) => setGridSearchQuery(e.target.value)}
+                placeholder={
+                  gridSearchCol === '__all__'
+                    ? 'Quick search across all rows…'
+                    : `Search inside ${gridSearchCol}…`
+                }
+                aria-label="Quick search rows"
+                className="min-w-0 flex-1 bg-transparent px-2 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-slate-100"
+              />
+              {gridSearchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setGridSearchQuery('')}
+                  aria-label="Clear quick search"
+                  className="mr-1.5 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+
+            {gridSearchQuery.trim() !== '' && (
+              <span className="text-xs font-medium text-blue-700 tabular-nums dark:text-blue-300">
+                {filteredGridRows.length.toLocaleString()} of {rows.length.toLocaleString()} matching rows
+              </span>
+            )}
+          </div>
+
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
             <div
               ref={tableScrollRef}
               onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
-              className="scrollbar-thin max-h-[calc(100vh-210px)] flex-1 overflow-auto"
+              className="scrollbar-thin max-h-[calc(100vh-250px)] flex-1 overflow-auto"
             >
               <table className="w-full border-collapse text-left text-xs">
                 <thead className="sticky top-0 z-10 border-b border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-800/95">
                   <tr>
-                    <th className="w-14 border-r border-slate-200 px-3 py-2.5 text-right font-mono text-[11px] font-medium text-slate-400 dark:border-slate-700 dark:text-slate-500">
+                    <th className="w-14 border-r border-slate-200 px-3 py-2 text-right align-top font-mono text-[11px] font-medium text-slate-400 dark:border-slate-700 dark:text-slate-500">
                       #
                     </th>
-                    {columns.map((col) => (
-                      <th
-                        key={col.id}
-                        className="min-w-[140px] border-r border-slate-200 px-3 py-2.5 font-medium text-slate-700 last:border-r-0 dark:border-slate-700 dark:text-slate-200"
-                      >
-                        <div className="flex items-center gap-1.5">
-                          <FieldIcon type={col.type} />
-                          <span className="truncate">{col.name}</span>
-                          {col.isCalculated && (
-                            <span className="font-mono text-[10px] text-blue-600 dark:text-blue-400">
-                              fx
-                            </span>
+                    {columns.map((col) => {
+                      const profile = columnProfiles.get(col.id);
+                      return (
+                        <th
+                          key={col.id}
+                          className="min-w-[152px] border-r border-slate-200 px-3 py-2 align-top font-medium text-slate-700 last:border-r-0 dark:border-slate-700 dark:text-slate-200"
+                        >
+                          <div className="flex items-center gap-1.5">
+                            <FieldIcon type={col.type} />
+                            <span className="truncate">{col.name}</span>
+                            {col.isCalculated && (
+                              <span className="font-mono text-[10px] text-blue-600 dark:text-blue-400">
+                                fx
+                              </span>
+                            )}
+                          </div>
+                          {showDistributions && profile && (
+                            <div
+                              className="mt-1.5 space-y-1"
+                              title={`${col.name}: ${profile.nonNullCount.toLocaleString()} values · ${profile.uniqueCount.toLocaleString()} unique${profile.missingCount > 0 ? ` · ${profile.missingCount.toLocaleString()} missing` : ''}`}
+                            >
+                              {profile.bins.length > 0 ? (
+                                <svg
+                                  viewBox="0 0 100 20"
+                                  preserveAspectRatio="none"
+                                  aria-label={`${col.name} distribution sparkline`}
+                                  className="h-5 w-full overflow-visible"
+                                >
+                                  {profile.bins.map((bin, bIdx) => {
+                                    const barSlot = 100 / Math.max(profile.bins.length, 1);
+                                    const barW = Math.max(3, barSlot - 2);
+                                    const barH = bin.count > 0 ? Math.max(2, Math.round(bin.ratio * 18)) : 1;
+                                    const x = bIdx * barSlot + 1;
+                                    const y = 20 - barH;
+                                    return (
+                                      <rect
+                                        key={`${col.id}_bin_${bIdx}`}
+                                        x={x}
+                                        y={y}
+                                        width={barW}
+                                        height={barH}
+                                        rx={1}
+                                        className={
+                                          bin.count === 0
+                                            ? 'fill-slate-200 dark:fill-slate-700'
+                                            : profile.kind === 'numeric'
+                                              ? 'fill-blue-500/80 dark:fill-blue-400/80'
+                                              : profile.kind === 'date'
+                                                ? 'fill-emerald-500/80 dark:fill-emerald-400/80'
+                                                : 'fill-indigo-500/75 dark:fill-indigo-400/75'
+                                        }
+                                      >
+                                        <title>{`${bin.label}: ${bin.count.toLocaleString()} rows`}</title>
+                                      </rect>
+                                    );
+                                  })}
+                                </svg>
+                              ) : (
+                                <div className="h-5 text-[10px] text-slate-400">No data</div>
+                              )}
+                              <div className="flex items-center justify-between gap-1 font-mono text-[10px] font-normal text-slate-400 tabular-nums dark:text-slate-500">
+                                <span className="truncate">{profile.leftLabel}</span>
+                                <span className="shrink-0">{profile.rightLabel}</span>
+                              </div>
+                            </div>
                           )}
-                        </div>
-                      </th>
-                    ))}
+                        </th>
+                      );
+                    })}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -410,42 +557,53 @@ export function DataTab({
                       />
                     </tr>
                   )}
-                  {visibleRows.map((row, idx) => {
-                    const absoluteRowIndex = virtualWindow.startIndex + idx;
-                    return (
-                      <tr
-                        key={absoluteRowIndex}
-                        className="h-[33px] transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/50"
+                  {visibleRows.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={columns.length + 1}
+                        className="px-4 py-8 text-center text-xs text-slate-500 dark:text-slate-400"
                       >
-                        <td className="border-r border-slate-100 px-3 py-1.5 text-right font-mono text-[11px] text-slate-400 tabular-nums dark:border-slate-800 dark:text-slate-500">
-                          {(absoluteRowIndex + 1).toLocaleString()}
-                        </td>
-                        {columns.map((col) => {
-                          const val = row[col.name];
-                          const isNum = isNumericColumnType(col.type);
-                          return (
-                            <td
-                              key={col.id}
-                              className={`max-w-[260px] truncate border-r border-slate-100 px-3 py-1.5 last:border-r-0 dark:border-slate-800 ${
-                                isNum
-                                  ? 'text-right font-mono tabular-nums text-slate-800 dark:text-slate-200'
-                                  : col.type === 'id'
-                                    ? 'font-mono text-slate-700 dark:text-slate-300'
-                                    : 'text-slate-700 dark:text-slate-300'
-                              }`}
-                              title={val === null || val === undefined ? '' : String(val)}
-                            >
-                              {val === null || val === undefined || val === '' ? (
-                                <span className="text-slate-300 dark:text-slate-600">—</span>
-                              ) : (
-                                String(val)
-                              )}
-                            </td>
-                          );
-                        })}
-                      </tr>
-                    );
-                  })}
+                        No rows match “{gridSearchQuery}”.
+                      </td>
+                    </tr>
+                  ) : (
+                    visibleRows.map((row, idx) => {
+                      const absoluteRowIndex = virtualWindow.startIndex + idx;
+                      return (
+                        <tr
+                          key={absoluteRowIndex}
+                          className="h-[33px] transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/50"
+                        >
+                          <td className="border-r border-slate-100 px-3 py-1.5 text-right font-mono text-[11px] text-slate-400 tabular-nums dark:border-slate-800 dark:text-slate-500">
+                            {(absoluteRowIndex + 1).toLocaleString()}
+                          </td>
+                          {columns.map((col) => {
+                            const val = row[col.name];
+                            const isNum = isNumericColumnType(col.type);
+                            return (
+                              <td
+                                key={col.id}
+                                className={`max-w-[260px] truncate border-r border-slate-100 px-3 py-1.5 last:border-r-0 dark:border-slate-800 ${
+                                  isNum
+                                    ? 'text-right font-mono tabular-nums text-slate-800 dark:text-slate-200'
+                                    : col.type === 'id'
+                                      ? 'font-mono text-slate-700 dark:text-slate-300'
+                                      : 'text-slate-700 dark:text-slate-300'
+                                }`}
+                                title={val === null || val === undefined ? '' : String(val)}
+                              >
+                                {val === null || val === undefined || val === '' ? (
+                                  <span className="text-slate-300 dark:text-slate-600">—</span>
+                                ) : (
+                                  String(val)
+                                )}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      );
+                    })
+                  )}
                   {virtualWindow.bottomSpacerHeight > 0 && (
                     <tr aria-hidden="true">
                       <td

@@ -696,6 +696,8 @@ export function SettingsPanel({
       showGridLines: true,
       showDots: true,
       showTooltip: true,
+      showDataLabels: false,
+      showKpiPeriodComparison: true,
       seasonalityDetection: false,
       sortMode: defaultSortMode,
       colSpan: layout.colSpan,
@@ -1190,6 +1192,49 @@ export function SettingsPanel({
               className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
             />
           </label>
+        )}
+
+        {/* KPI Period Comparison Toggle */}
+        {selectedVisual.type === 'kpi' && (
+          <div className="rounded-md border border-slate-200 px-3 py-2 dark:border-slate-700">
+            <div className="flex items-center justify-between">
+              <label
+                htmlFor="vis-kpi-period-comparison"
+                className="cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-300"
+              >
+                Period comparison badge
+              </label>
+              <button
+                id="vis-kpi-period-comparison"
+                type="button"
+                role="switch"
+                aria-checked={selectedVisual.showKpiPeriodComparison ?? true}
+                aria-label="Period comparison badge"
+                onClick={() =>
+                  onUpdateVisual(selectedVisual.id, {
+                    showKpiPeriodComparison: !(selectedVisual.showKpiPeriodComparison ?? true),
+                  })
+                }
+                className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${
+                  (selectedVisual.showKpiPeriodComparison ?? true)
+                    ? 'bg-blue-600 dark:bg-blue-500'
+                    : 'bg-slate-300 dark:bg-slate-600'
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
+                    (selectedVisual.showKpiPeriodComparison ?? true)
+                      ? 'translate-x-4'
+                      : 'translate-x-0'
+                  }`}
+                />
+              </button>
+            </div>
+            <p className="mt-1 text-[10px] text-slate-400 dark:text-slate-500">
+              Compares latest time period vs previous period when a date column is available
+            </p>
+          </div>
         )}
 
         {/* Line Chart Options */}
@@ -2094,6 +2139,49 @@ export function SettingsPanel({
                 <option value="compact">Compact (K/M)</option>
               </select>
             </div>
+          </div>
+        )}
+
+        {/* Show Data Labels */}
+        {(selectedVisual.type === 'column' ||
+          selectedVisual.type === 'bar' ||
+          selectedVisual.type === 'stacked_column' ||
+          selectedVisual.type === 'combo' ||
+          selectedVisual.type === 'line' ||
+          selectedVisual.type === 'waterfall' ||
+          selectedVisual.type === 'pie' ||
+          selectedVisual.type === 'funnel') && (
+          <div className="flex items-center justify-between rounded-md border border-slate-200 px-3 py-2 dark:border-slate-700">
+            <label
+              htmlFor="vis-show-data-labels"
+              className="cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-300"
+            >
+              Show data labels
+            </label>
+            <button
+              id="vis-show-data-labels"
+              type="button"
+              role="switch"
+              aria-checked={Boolean(selectedVisual.showDataLabels)}
+              aria-label="Show data labels"
+              onClick={() =>
+                onUpdateVisual(selectedVisual.id, {
+                  showDataLabels: !selectedVisual.showDataLabels,
+                })
+              }
+              className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${
+                selectedVisual.showDataLabels
+                  ? 'bg-blue-600 dark:bg-blue-500'
+                  : 'bg-slate-300 dark:bg-slate-600'
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
+                  selectedVisual.showDataLabels ? 'translate-x-4' : 'translate-x-0'
+                }`}
+              />
+            </button>
           </div>
         )}
 

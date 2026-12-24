@@ -98,6 +98,39 @@ export function resolveRelativeDateRange(
   };
 }
 
+export function resolveCustomDateRange(
+  startIso?: string,
+  endIso?: string
+): { start: Date; end: Date; startIso: string; endIso: string } | null {
+  const validStart = Boolean(startIso && /^\d{4}-\d{2}-\d{2}$/.test(startIso.trim()));
+  const validEnd = Boolean(endIso && /^\d{4}-\d{2}-\d{2}$/.test(endIso.trim()));
+  if (!validStart && !validEnd) return null;
+
+  const rawStart = validStart ? parseAnchorDate(startIso) : new Date(1900, 0, 1, 0, 0, 0, 0);
+  const rawEndDay = validEnd ? parseAnchorDate(endIso) : new Date(2200, 11, 31, 0, 0, 0, 0);
+
+  const [startDate, endDay] =
+    rawStart.getTime() <= rawEndDay.getTime()
+      ? [rawStart, rawEndDay]
+      : [rawEndDay, rawStart];
+
+  const end = new Date(
+    endDay.getFullYear(),
+    endDay.getMonth(),
+    endDay.getDate(),
+    23,
+    59,
+    59,
+    999
+  );
+  return {
+    start: startDate,
+    end,
+    startIso: formatIsoDateLocal(startDate),
+    endIso: formatIsoDateLocal(endDay),
+  };
+}
+
 export function isDateValueWithinRange(
   val: CellValue,
   start: Date,
@@ -110,20 +143,37 @@ export function isDateValueWithinRange(
   return normalized.getTime() >= start.getTime() && normalized.getTime() <= end.getTime();
 }
 
-export function findLatestDatasetDateIso(rows: DataRow[], fieldName: string): string | null {
+export function findDateBoundsIso(
+  rows: DataRow[],
+  fieldName: string
+): { minIso: string; maxIso: string } | null {
   if (rows.length === 0 || !fieldName) return null;
   const samples = rows.slice(0, 250).map((r) => r[fieldName]);
   const dayFirst = detectDateOrderForValues(samples);
+  let minTime = Infinity;
   let maxTime = -Infinity;
+  let minDate: Date | null = null;
   let maxDate: Date | null = null;
   for (let i = 0; i < rows.length; i++) {
     const parsed = parseDateValue(rows[i][fieldName], dayFirst);
     if (!parsed) continue;
     const t = parsed.getTime();
+    if (t < minTime) {
+      minTime = t;
+      minDate = parsed;
+    }
     if (t > maxTime) {
       maxTime = t;
       maxDate = parsed;
     }
   }
-  return maxDate ? formatIsoDateLocal(maxDate) : null;
+  if (!minDate || !maxDate) return null;
+  return {
+    minIso: formatIsoDateLocal(minDate),
+    maxIso: formatIsoDateLocal(maxDate),
+  };
+}
+
+export function findLatestDatasetDateIso(rows: DataRow[], fieldName: string): string | null {
+  return findDateBoundsIso(rows, fieldName)?.maxIso ?? null;
 }

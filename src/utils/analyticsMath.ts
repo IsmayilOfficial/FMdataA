@@ -938,3 +938,48 @@ export function detectTrendlineIntersections(
   return result;
 }
 
+export interface KpiPeriodComparisonResult {
+  currentLabel: string;
+  previousLabel: string;
+  currentValue: number;
+  previousValue: number;
+  deltaValue: number;
+  deltaPercent: number | null;
+  direction: 'up' | 'down' | 'flat';
+}
+
+/**
+ * Compares the latest chronological time bucket against the immediately preceding bucket
+ * for KPI period-over-period indicators, ignoring '(Blank)' or forecast buckets.
+ */
+export function computeKpiPeriodComparison(
+  series: Array<{ label: string; sortOrder: string | number; value: number }>
+): KpiPeriodComparisonResult | null {
+  if (!series || series.length < 2) return null;
+  const valid = series.filter(
+    (item) =>
+      !String(item.sortOrder).startsWith('zzz_') &&
+      item.label !== '(Blank)' &&
+      Number.isFinite(item.value)
+  );
+  if (valid.length < 2) return null;
+
+  const previous = valid[valid.length - 2];
+  const current = valid[valid.length - 1];
+  const deltaValue = current.value - previous.value;
+  const denom = Math.abs(previous.value);
+  const deltaPercent = denom > 1e-9 ? (deltaValue / denom) * 100 : null;
+  const direction: 'up' | 'down' | 'flat' =
+    Math.abs(deltaValue) <= 1e-9 ? 'flat' : deltaValue > 0 ? 'up' : 'down';
+
+  return {
+    currentLabel: current.label,
+    previousLabel: previous.label,
+    currentValue: current.value,
+    previousValue: previous.value,
+    deltaValue,
+    deltaPercent,
+    direction,
+  };
+}
+

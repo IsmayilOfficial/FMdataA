@@ -103,6 +103,8 @@ export interface VisualConfig {
   showGridLines?: boolean;
   showDots?: boolean;
   showTooltip?: boolean;
+  showDataLabels?: boolean;
+  showKpiPeriodComparison?: boolean;
   seasonalityDetection?: boolean;
   sortMode?: SortMode;
   colSpan: number; // 3, 4, 6, 8, 9, 12 out of 12
@@ -214,6 +216,8 @@ export interface ActiveFilter {
   values: string[];
   relativePreset?: RelativeDatePreset;
   anchorDate?: string; // YYYY-MM-DD
+  numericRange?: { min: number; max: number };
+  dateRange?: { start: string; end: string };
 }
 
 export type SnapshotCadence = 'manual' | 'daily' | 'weekly' | 'monthly';

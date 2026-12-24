@@ -18,7 +18,14 @@ export interface ChartMotionKeyParams {
  */
 export function buildChartMotionKey(params: ChartMotionKeyParams): string {
   const filterSig = params.externalFilters
-    .map((f) => `${f.field}:${f.granularity}:${f.relativePreset ?? ''}:${f.values.join(',')}`)
+    .map((f) => {
+      const rangeSig = f.numericRange
+        ? `num:${f.numericRange.min}..${f.numericRange.max}`
+        : f.dateRange
+          ? `dt:${f.dateRange.start}..${f.dateRange.end}`
+          : '';
+      return `${f.field}:${f.granularity}:${f.relativePreset ?? ''}:${rangeSig}:${f.values.join(',')}`;
+    })
     .sort()
     .join('|');
   const drillSig = Array.isArray(params.drillPath)
