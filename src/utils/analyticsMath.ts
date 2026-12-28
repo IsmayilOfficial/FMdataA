@@ -983,3 +983,33 @@ export function computeKpiPeriodComparison(
   };
 }
 
+/**
+ * Computes a trailing simple moving average over up to `windowSize` consecutive points.
+ * Uses available leading points during warm-up so lines connect smoothly from index 0.
+ */
+export function computeMovingAverage(
+  values: number[],
+  windowSize: number
+): Array<number | null> {
+  const w = Math.floor(windowSize);
+  if (!Array.isArray(values) || values.length === 0 || !Number.isFinite(w) || w < 2) {
+    return [];
+  }
+
+  const out: Array<number | null> = new Array(values.length).fill(null);
+  for (let i = 0; i < values.length; i++) {
+    const start = Math.max(0, i - w + 1);
+    let sum = 0;
+    let count = 0;
+    for (let j = start; j <= i; j++) {
+      const v = values[j];
+      if (Number.isFinite(v)) {
+        sum += v;
+        count += 1;
+      }
+    }
+    out[i] = count > 0 ? sum / count : null;
+  }
+  return out;
+}
+

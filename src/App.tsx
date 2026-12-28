@@ -1,6 +1,7 @@
 import {
   AlertCircle,
   BarChart3,
+  ClipboardPaste,
   Database,
   Download,
   FileSpreadsheet,
@@ -39,7 +40,9 @@ import { GoalsTab } from './components/GoalsTab';
 import { InsightsTab } from './components/InsightsTab';
 import { ModelPageEntry, ModelTab } from './components/ModelTab';
 import { PageTabs } from './components/PageTabs';
+import { PasteDataModal } from './components/PasteDataModal';
 import { PresentationMode } from './components/PresentationMode';
+import { ReportHeaderBanner } from './components/ReportHeaderBanner';
 import { SettingsPanel } from './components/SettingsPanel';
 import { SnapshotsDrawer } from './components/SnapshotsDrawer';
 import {
@@ -87,6 +90,7 @@ import { computeExecutiveBrief } from './utils/analystClient';
 import { computeTrendRegression } from './utils/analyticsMath';
 import { AuthUser, fetchSharedReport, logoutSession } from './utils/cloudApiClient';
 import { dataEngineClient } from './utils/dataEngineClient';
+import type { ParsedDatasetResult } from './utils/dataParser';
 import {
   executeDatasetJoin,
   materializeCalculatedColumns,
@@ -103,6 +107,11 @@ import {
 } from './utils/exporters';
 import { GRID_COLUMNS, autoLayoutVisuals, calculateSnappedColumn } from './utils/gridSnapping';
 import { duplicateReportPage, moveReportPage } from './utils/pageOps';
+import {
+  PAGE_LAYOUT_TEMPLATES,
+  PageLayoutTemplateId,
+  buildPageVisualsFromTemplate,
+} from './utils/pageTemplates';
 import { GlobalColorSchemeId, isGlobalColorSchemeId } from './utils/palettes';
 import { getSampleDataset } from './utils/sampleData';
 import {
@@ -229,6 +238,7 @@ export default function App() {
   const [drillVisual, setDrillVisual] = useState<VisualConfig | null>(null);
   const [presentationOpen, setPresentationOpen] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [pasteDataModalOpen, setPasteDataModalOpen] = useState(false);
   const [fieldsCollapsed, setFieldsCollapsed] = useState<boolean>(() => {
     try {
       return localStorage.getItem(FIELDS_COLLAPSED_STORAGE_KEY) === 'true';
@@ -274,6 +284,7 @@ export default function App() {
   hasOpenOverlayRef.current =
     addModalConfig.open ||
     dataPreviewOpen ||
+    pasteDataModalOpen ||
     trendDrawerOpen ||
     snapshotsDrawerOpen ||
     workspaceModalOpen ||
@@ -834,6 +845,65 @@ export default function App() {
     } finally {
       setImportState(null);
     }
+  };
+
+  const handleImportParsedDataset = (
+    parsed: ParsedDatasetResult,
+    mode: 'replace' | 'new_page'
+  ) => {
+    setErrorMessage(null);
+    userMutatedBeforeHydrationRef.current = true;
+    const starterVisuals = buildStarterVisuals(parsed.columns);
+    const hasExistingData =
+      report.columns.length > 0 || report.pages.some((p) => (p.columns?.length ?? 0) > 0);
+
+    if (mode === 'replace' || !hasExistingData) {
+      const pageId = `page_${Date.now()}`;
+      setReport({
+        version: 1,
+        datasetName: parsed.datasetName,
+        columns: parsed.columns,
+        rows: parsed.rows,
+        pages: [{ id: pageId, name: 'Page 1', visuals: starterVisuals }],
+        activePageId: pageId,
+        filters: [],
+        columnFormats: {},
+      });
+      setUndoHistory(EMPTY_UNDO_HISTORY);
+      setSelectedVisualId(starterVisuals[1]?.id ?? null);
+      setActiveTab('report');
+      return;
+    }
+
+    const newPageId = `page_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+    recordUndoPoint();
+    setReport((prev) => {
+      const existingNames = new Set(prev.pages.map((p) => p.name.toLowerCase()));
+      const baseName = parsed.datasetName || `Page ${prev.pages.length + 1}`;
+      let uniqueName = baseName;
+      let suffix = 2;
+      while (existingNames.has(uniqueName.toLowerCase())) {
+        uniqueName = `${baseName} (${suffix})`;
+        suffix++;
+      }
+
+      const newPage: ReportPage = {
+        id: newPageId,
+        name: uniqueName,
+        visuals: starterVisuals,
+        datasetName: parsed.datasetName,
+        columns: parsed.columns,
+        rows: parsed.rows,
+      };
+
+      return {
+        ...prev,
+        pages: [...prev.pages, newPage],
+        activePageId: newPageId,
+      };
+    });
+    setSelectedVisualId(starterVisuals[1]?.id ?? null);
+    setActiveTab('report');
   };
 
   const handleLoadSample = () => {
@@ -1986,6 +2056,61 @@ export default function App() {
     setSelectedVisualId(newId);
   };
 
+  const handleCopyVisualToPage = (visualId: string, targetPageId: string) => {
+    if (targetPageId === activePage.id) return;
+    const source = activePage.visuals.find((v) => v.id === visualId);
+    const targetExists = report.pages.some((p) => p.id === targetPageId);
+    if (!source || !targetExists) return;
+
+    recordUndoPoint();
+    const cloned = JSON.parse(JSON.stringify(source)) as VisualConfig;
+    const newId = `vis_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const copied: VisualConfig = {
+      ...cloned,
+      id: newId,
+      colStart: undefined,
+      drillPath: undefined,
+    };
+
+    setReport((prev) => ({
+      ...prev,
+      pages: prev.pages.map((p) =>
+        p.id === targetPageId ? { ...p, visuals: [...p.visuals, copied] } : p
+      ),
+    }));
+  };
+
+  const handleMoveVisualToPage = (visualId: string, targetPageId: string) => {
+    if (targetPageId === activePage.id) return;
+    const source = activePage.visuals.find((v) => v.id === visualId);
+    const targetExists = report.pages.some((p) => p.id === targetPageId);
+    if (!source || !targetExists) return;
+
+    recordUndoPoint();
+    const movedVisual: VisualConfig = {
+      ...source,
+      colStart: undefined,
+    };
+
+    setReport((prev) => ({
+      ...prev,
+      activePageId: targetPageId,
+      pages: prev.pages.map((p) => {
+        if (p.id === activePage.id) {
+          return { ...p, visuals: p.visuals.filter((v) => v.id !== visualId) };
+        }
+        if (p.id === targetPageId) {
+          return { ...p, visuals: [...p.visuals, movedVisual] };
+        }
+        return p;
+      }),
+      filters: prev.filters.map((f) =>
+        f.sourceVisualId === visualId && !f.isGlobal ? { ...f, pageId: targetPageId } : f
+      ),
+    }));
+    setSelectedVisualId(visualId);
+  };
+
   const handleLogTrendSlope = (visual: VisualConfig) => {
     const aggResult = computeVisualAggregation(
       activeRows,
@@ -2259,6 +2384,57 @@ export default function App() {
     });
   };
 
+  const handleSetVisualFilterValues = (
+    sourceVisualId: string,
+    field: string,
+    granularity: DateGranularity,
+    values: string[]
+  ) => {
+    if (!activeColumns.some((c) => c.name === field)) return;
+    const cleaned = Array.from(new Set(values));
+    recordUndoPoint();
+    setReport((prev) => {
+      if (cleaned.length === 0) {
+        return {
+          ...prev,
+          filters: prev.filters.filter((f) => f.sourceVisualId !== sourceVisualId),
+        };
+      }
+      const existing = prev.filters.find((f) => f.sourceVisualId === sourceVisualId);
+      if (!existing) {
+        return {
+          ...prev,
+          filters: [
+            ...prev.filters,
+            {
+              id: `flt_${sourceVisualId}`,
+              sourceVisualId,
+              pageId: activePage.id,
+              isGlobal: false,
+              field,
+              granularity,
+              values: cleaned,
+            },
+          ],
+        };
+      }
+      return {
+        ...prev,
+        filters: prev.filters.map((f) =>
+          f.sourceVisualId === sourceVisualId
+            ? {
+                ...f,
+                pageId: f.pageId ?? activePage.id,
+                field,
+                granularity,
+                values: cleaned,
+              }
+            : f
+        ),
+      };
+    });
+  };
+
   const handleClearVisualFilter = (sourceVisualId: string) => {
     if (!reportRef.current.filters.some((f) => f.sourceVisualId === sourceVisualId)) return;
     recordUndoPoint();
@@ -2401,12 +2577,13 @@ export default function App() {
   };
 
   const handleRemoveFilterValue = (filterId: string, value: string) => {
+    const baseFilterId = filterId.split('__rel_')[0];
     recordUndoPoint();
     setReport((prev) => ({
       ...prev,
       filters: prev.filters
         .map((f) => {
-          if (f.id !== filterId) return f;
+          if (f.id !== filterId && f.id !== baseFilterId) return f;
           if (f.relativePreset || value.startsWith('__rel:')) {
             return { ...f, values: [], relativePreset: undefined };
           }
@@ -2429,12 +2606,26 @@ export default function App() {
   };
 
   const handleToggleFilterGlobal = (filterId: string) => {
+    const baseFilterId = filterId.split('__rel_')[0];
     recordUndoPoint();
     setReport((prev) => ({
       ...prev,
       filters: prev.filters.map((f) =>
-        f.id === filterId
+        f.id === filterId || f.id === baseFilterId
           ? { ...f, isGlobal: !f.isGlobal, pageId: f.pageId ?? activePage.id }
+          : f
+      ),
+    }));
+  };
+
+  const handleToggleFilterExclude = (filterId: string) => {
+    const baseFilterId = filterId.split('__rel_')[0];
+    recordUndoPoint();
+    setReport((prev) => ({
+      ...prev,
+      filters: prev.filters.map((f) =>
+        f.id === filterId || f.id === baseFilterId
+          ? { ...f, exclude: !f.exclude }
           : f
       ),
     }));
@@ -2656,6 +2847,18 @@ export default function App() {
     }));
   };
 
+  const handleUpdatePageSpeakerNotes = (pageId: string, speakerNotes: string) => {
+    if (isReadOnly) return;
+    recordUndoPoint();
+    const cleaned = speakerNotes.trim();
+    setReport((prev) => ({
+      ...prev,
+      pages: prev.pages.map((p) =>
+        p.id === pageId ? { ...p, speakerNotes: cleaned ? speakerNotes : undefined } : p
+      ),
+    }));
+  };
+
   const handleRemovePage = (pageId: string) => {
     setReport((prev) => {
       if (prev.pages.length <= 1) return prev;
@@ -2688,6 +2891,97 @@ export default function App() {
       ...prev,
       pages: moveReportPage(prev.pages, pageId, direction),
     }));
+  };
+
+  const handleUpdateReportHeader = (patch: {
+    reportTitle?: string;
+    reportSubtitle?: string;
+  }) => {
+    if (isReadOnly) return;
+    recordUndoPoint();
+    setReport((prev) => ({
+      ...prev,
+      ...(patch.reportTitle !== undefined ? { reportTitle: patch.reportTitle } : {}),
+      ...(patch.reportSubtitle !== undefined ? { reportSubtitle: patch.reportSubtitle } : {}),
+    }));
+  };
+
+  const handleAddPageFromTemplate = (templateId: PageLayoutTemplateId) => {
+    if (isReadOnly) return;
+    const nowMs = Date.now();
+    const newId = `page_${nowMs}_${Math.random().toString(36).slice(2, 5)}`;
+    const templateMeta = PAGE_LAYOUT_TEMPLATES.find((t) => t.id === templateId);
+    recordUndoPoint();
+    setReport((prev) => {
+      const current = prev.pages.find((p) => p.id === prev.activePageId);
+      const inheritedDataset =
+        current?.columns && current?.rows
+          ? {
+              datasetName: current.datasetName,
+              columns: current.columns,
+              rows: current.rows,
+              rawColumns: current.rawColumns,
+              rawRows: current.rawRows,
+              cleaningSteps: current.cleaningSteps,
+              calculatedColumns: current.calculatedColumns,
+              measures: current.measures,
+            }
+          : {};
+      const targetCols = current?.columns ?? prev.columns;
+      const targetMeasures = current?.measures ?? prev.measures ?? [];
+      const visuals = buildPageVisualsFromTemplate(
+        templateId,
+        targetCols,
+        targetMeasures,
+        nowMs
+      );
+      const baseName =
+        templateId === 'blank'
+          ? `Page ${prev.pages.length + 1}`
+          : templateMeta?.defaultPageName ?? `Page ${prev.pages.length + 1}`;
+      const existingNames = new Set(prev.pages.map((p) => p.name.toLowerCase()));
+      let uniqueName = baseName;
+      let suffix = 2;
+      while (existingNames.has(uniqueName.toLowerCase())) {
+        uniqueName = `${baseName} (${suffix})`;
+        suffix++;
+      }
+
+      return {
+        ...prev,
+        pages: [
+          ...prev.pages,
+          { id: newId, name: uniqueName, visuals, ...inheritedDataset },
+        ],
+        activePageId: newId,
+      };
+    });
+    setSelectedVisualId(null);
+  };
+
+  const handleApplyTemplateToActivePage = (templateId: PageLayoutTemplateId) => {
+    if (isReadOnly) return;
+    const nowMs = Date.now();
+    recordUndoPoint();
+    setReport((prev) => {
+      const current = prev.pages.find((p) => p.id === prev.activePageId);
+      if (!current) return prev;
+      const targetCols = current.columns ?? prev.columns;
+      const targetMeasures = current.measures ?? prev.measures ?? [];
+      const visuals = buildPageVisualsFromTemplate(
+        templateId,
+        targetCols,
+        targetMeasures,
+        nowMs
+      );
+      return {
+        ...prev,
+        pages: prev.pages.map((p) =>
+          p.id === prev.activePageId ? { ...p, visuals } : p
+        ),
+      };
+    });
+    setSelectedVisualId(null);
   };
 
   // Exports & JSON import
@@ -3091,6 +3385,14 @@ export default function App() {
           onSelect: () => dataFileInputRef.current?.click(),
         },
         {
+          id: 'act-paste',
+          group: 'Actions',
+          label: 'Paste raw CSV / TSV data',
+          keywords: 'clipboard paste tsv csv excel sheets',
+          icon: <ClipboardPaste className="h-4 w-4" />,
+          onSelect: () => setPasteDataModalOpen(true),
+        },
+        {
           id: 'act-sample',
           group: 'Actions',
           label: 'Load sample dataset',
@@ -3276,6 +3578,7 @@ export default function App() {
         onZoomChange={(nextZoom) => setZoomLevel(clampZoomLevel(nextZoom))}
         onToggleTheme={() => setIsDark((d) => !d)}
         onUploadDataClick={() => dataFileInputRef.current?.click()}
+        onPasteDataClick={() => setPasteDataModalOpen(true)}
         onImportCsvExcelClick={() => appendFileInputRef.current?.click()}
         onLoadSampleClick={handleLoadSample}
         onOpenDataPreview={() => setDataPreviewOpen(true)}
@@ -3474,6 +3777,7 @@ export default function App() {
                   onApplyNumericRangeFilter={handleApplyNumericRangeFilter}
                   onRemoveFilterValue={handleRemoveFilterValue}
                   onToggleFilterGlobal={handleToggleFilterGlobal}
+                  onToggleFilterExclude={handleToggleFilterExclude}
                   onToggleAllGlobal={handleToggleAllGlobal}
                   onToggleHighlightOnClick={
                     isReadOnly ? undefined : handleToggleHighlightOnClick
@@ -3530,6 +3834,14 @@ export default function App() {
                         </button>
                         <button
                           type="button"
+                          onClick={() => setPasteDataModalOpen(true)}
+                          className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                        >
+                          <ClipboardPaste className="h-4 w-4" />
+                          Paste CSV / TSV
+                        </button>
+                        <button
+                          type="button"
                           onClick={handleLoadSample}
                           className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                         >
@@ -3541,6 +3853,15 @@ export default function App() {
                   </div>
                 ) : (
                   <>
+                    <ReportHeaderBanner
+                      reportTitle={report.reportTitle?.trim() || activeDatasetName || 'Untitled Report'}
+                      reportSubtitle={report.reportSubtitle ?? ''}
+                      pageName={activePage.name}
+                      filteredRowsCount={filteredRowCount}
+                      totalRowsCount={activeRows.length}
+                      isReadOnly={isReadOnly}
+                      onUpdateReportHeader={handleUpdateReportHeader}
+                    />
                     <ExecutiveBriefBanner
                       datasetName={activeDatasetName}
                       columns={activeColumns}
@@ -3558,24 +3879,48 @@ export default function App() {
                     />
                     {activePage.visuals.length === 0 ? (
                   <div className="flex h-full min-h-[340px] items-center justify-center">
-                    <div className="max-w-sm rounded-xl border border-dashed border-slate-300 bg-white/80 p-7 text-center dark:border-slate-700 dark:bg-slate-900/60">
+                    <div className="max-w-lg rounded-xl border border-dashed border-slate-300 bg-white/80 p-7 text-center dark:border-slate-700 dark:bg-slate-900/60">
                       <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
                         This page is empty
                       </h2>
                       <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
                         {isReadOnly
                           ? 'No visuals were configured on this page.'
-                          : 'Add a KPI card, chart, table, or slicer, or click any field in the left panel to begin.'}
+                          : 'Add a KPI card, chart, table, or slicer, click any field in the left panel, or apply a starter layout template.'}
                       </p>
                       {!isReadOnly && (
-                        <button
-                          type="button"
-                          onClick={() => setAddModalConfig({ open: true })}
-                          className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-medium text-white hover:bg-blue-700"
-                        >
-                          <Plus className="h-3.5 w-3.5" />
-                          Add visual
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setAddModalConfig({ open: true })}
+                            className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-medium text-white hover:bg-blue-700"
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                            Add visual
+                          </button>
+                          <div className="mt-5 border-t border-slate-200/80 pt-4 dark:border-slate-800">
+                            <p className="mb-2.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                              Or start from a layout template
+                            </p>
+                            <div className="grid grid-cols-1 gap-2 text-left sm:grid-cols-3">
+                              {PAGE_LAYOUT_TEMPLATES.filter((t) => t.id !== 'blank').map((tpl) => (
+                                <button
+                                  key={tpl.id}
+                                  type="button"
+                                  onClick={() => handleApplyTemplateToActivePage(tpl.id)}
+                                  className="rounded-lg border border-slate-200 bg-white p-2.5 transition-colors hover:border-blue-400 hover:bg-blue-50/40 dark:border-slate-700 dark:bg-slate-800/70 dark:hover:border-blue-500 dark:hover:bg-blue-950/30"
+                                >
+                                  <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                                    {tpl.name}
+                                  </div>
+                                  <div className="mt-0.5 line-clamp-2 text-[10px] leading-snug text-slate-500 dark:text-slate-400">
+                                    {tpl.description}
+                                  </div>
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        </>
                       )}
                     </div>
                   </div>
@@ -3657,11 +4002,19 @@ export default function App() {
                             onSelect={setSelectedVisualId}
                             onUpdate={handleUpdateVisual}
                             onMoveOrder={handleMoveVisualOrder}
+                            onDuplicate={handleDuplicateVisual}
+                            otherPages={report.pages
+                              .filter((p) => p.id !== activePage.id)
+                              .map((p) => ({ id: p.id, name: p.name }))}
+                            onCopyToPage={handleCopyVisualToPage}
+                            onMoveToPage={handleMoveVisualToPage}
                             onRemove={handleRemoveVisual}
                             onFocus={setFocusedVisual}
                             onInspectRows={setDrillVisual}
                             onExplainChart={isReadOnly ? undefined : handleExplainChart}
                             onToggleFilter={handleToggleFilter}
+                            onSetFilterValues={handleSetVisualFilterValues}
+                            onToggleFilterGlobal={handleToggleFilterGlobal}
                             onClearVisualFilter={handleClearVisualFilter}
                             onDragStartCard={handleDragStartCard}
                             onDropOnCard={handleDropOnCard}
@@ -3710,6 +4063,7 @@ export default function App() {
                   setSelectedVisualId(null);
                 }}
                 onAddPage={handleAddPage}
+                onAddPageFromTemplate={handleAddPageFromTemplate}
                 onDuplicatePage={handleDuplicatePage}
                 onMovePage={handleMovePage}
                 onRenamePage={handleRenamePage}
@@ -3744,6 +4098,15 @@ export default function App() {
               setAddModalConfig({ open: true });
             }
           }}
+        />
+      )}
+
+      {!isReadOnly && (
+        <PasteDataModal
+          isOpen={pasteDataModalOpen}
+          hasExistingData={hasData}
+          onClose={() => setPasteDataModalOpen(false)}
+          onImportParsed={handleImportParsedDataset}
         />
       )}
 
@@ -3934,6 +4297,8 @@ export default function App() {
                 onInspectRows={setDrillVisual}
                 onExplainChart={isReadOnly ? undefined : handleExplainChart}
                 onToggleFilter={handleToggleFilter}
+                onSetFilterValues={handleSetVisualFilterValues}
+                onToggleFilterGlobal={handleToggleFilterGlobal}
                 onClearVisualFilter={handleClearVisualFilter}
                 onDragStartCard={() => {}}
                 onDropOnCard={() => {}}
@@ -3947,7 +4312,7 @@ export default function App() {
 
       <PresentationMode
         open={presentationOpen}
-        reportTitle={activeDatasetName || 'Mini BI Report'}
+        reportTitle={report.reportTitle?.trim() || activeDatasetName || 'Mini BI Report'}
         pages={report.pages}
         activePageId={activePage.id}
         datasetKey={activeDatasetKey}
@@ -3961,10 +4326,12 @@ export default function App() {
         executiveBrief={executiveBrief}
         highlightOnClick={highlightOnClick}
         isDark={isDark}
+        isReadOnly={isReadOnly}
         onSelectPage={(id) => {
           setReport((prev) => ({ ...prev, activePageId: id }));
           setSelectedVisualId(null);
         }}
+        onUpdatePageSpeakerNotes={handleUpdatePageSpeakerNotes}
         onToggleFilter={handleToggleFilter}
         onClearVisualFilter={handleClearVisualFilter}
         onClearAllFilters={handleClearAllFilters}

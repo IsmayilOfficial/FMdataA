@@ -526,6 +526,47 @@ function isDateHeaderHint(header: string): boolean {
   return /(?:date|time|created|updated|dob|timestamp|period|month)/i.test(header);
 }
 
+export function parseDelimitedText(
+  rawText: string,
+  datasetName = 'Pasted dataset',
+  onProgress?: (progress: ParseProgress) => void
+): ParsedDatasetResult {
+  const text = stripUtf8Bom(rawText);
+  if (!text.trim()) {
+    throw new Error('This text is empty. Paste column headers and at least one data row.');
+  }
+
+  onProgress?.({
+    phase: 'parsing',
+    percent: 30,
+    message: 'Parsing delimited rows…',
+  });
+
+  const detectedDelimiter = detectCsvDelimiter(text);
+  const result = Papa.parse<string[]>(text, {
+    header: false,
+    delimiter: detectedDelimiter ?? '',
+    delimitersToGuess: [',', ';', '\t', '|'],
+    skipEmptyLines: 'greedy',
+    dynamicTyping: false,
+  });
+
+  if (result.errors.length > 0 && result.data.length === 0) {
+    throw new Error(`Could not read this delimited data (${result.errors[0].message}).`);
+  }
+
+  const headerRowIndex = result.data.findIndex((row) =>
+    row.some((cell) => stripUtf8Bom(String(cell ?? '')).trim() !== '')
+  );
+  if (headerRowIndex === -1) {
+    throw new Error('No column headers found. Check that the first row contains column names.');
+  }
+
+  const rawHeaders = result.data[headerRowIndex].map((h) => stripUtf8Bom(String(h ?? '')));
+  const dataRows = result.data.slice(headerRowIndex + 1);
+  return buildDatasetFromMatrix(datasetName.trim() || 'Pasted dataset', rawHeaders, dataRows, onProgress);
+}
+
 export async function parseFileBuffer(
   input: FileBufferInput,
   onProgress?: (progress: ParseProgress) => void
@@ -549,36 +590,7 @@ export async function parseFileBuffer(
     if (!text.trim()) {
       throw new Error('This file is empty. Check that it contains header names and data rows.');
     }
-
-    onProgress?.({
-      phase: 'parsing',
-      percent: 30,
-      message: 'Parsing delimited rows…',
-    });
-
-    const detectedDelimiter = detectCsvDelimiter(text);
-    const result = Papa.parse<string[]>(text, {
-      header: false,
-      delimiter: detectedDelimiter ?? '',
-      delimitersToGuess: [',', ';', '\t', '|'],
-      skipEmptyLines: 'greedy',
-      dynamicTyping: false,
-    });
-
-    if (result.errors.length > 0 && result.data.length === 0) {
-      throw new Error(`Could not read this CSV file (${result.errors[0].message}).`);
-    }
-
-    const headerRowIndex = result.data.findIndex((row) =>
-      row.some((cell) => stripUtf8Bom(String(cell ?? '')).trim() !== '')
-    );
-    if (headerRowIndex === -1) {
-      throw new Error('This file has no column headers. Check that the first row contains column names.');
-    }
-
-    const rawHeaders = result.data[headerRowIndex].map((h) => stripUtf8Bom(String(h ?? '')));
-    const dataRows = result.data.slice(headerRowIndex + 1);
-    return buildDatasetFromMatrix(baseName, rawHeaders, dataRows, onProgress);
+    return parseDelimitedText(text, baseName, onProgress);
   }
 
   if (ext === 'xlsx' || ext === 'xls') {

@@ -1,4 +1,4 @@
-import { ArrowDownRight, ArrowUpRight, Check, ChevronDown, ChevronRight, ChevronUp, GripVertical, Maximize2, Minus, Pencil, RotateCcw, Search, Sparkles, StickyNote, Table2, Target, Trash2, X } from 'lucide-react';
+import { ArrowDown, ArrowDownRight, ArrowRight, ArrowUp, ArrowUpDown, ArrowUpRight, Check, ChevronDown, ChevronRight, ChevronUp, Copy, Download, Globe, GripVertical, Image as ImageIcon, Maximize2, Minus, MoreVertical, Pencil, RotateCcw, Search, Sparkles, StickyNote, Table2, Target, Trash2, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Area,
@@ -54,6 +54,7 @@ import {
   AnomalyMethod,
   advanceDrillPath,
   computeKpiPeriodComparison,
+  computeMovingAverage,
   computeTrendRegression,
   detectAnomaliesIQR,
   detectLineAnomalies,
@@ -66,10 +67,22 @@ import {
   computeKeyboardMoveOrResize,
 } from '../utils/chartAccessibility';
 import { dataEngineClient } from '../utils/dataEngineClient';
+import { exportVisualAggregatedCsv, exportVisualPng } from '../utils/exporters';
 import { clampColStart } from '../utils/gridSnapping';
 import { findMatchingGoalForVisual, formatGoalTargetLabel } from '../utils/metricsTargets';
 import { prefersReducedMotion, useAnimatedNumber } from '../hooks/useAnimatedNumber';
 import { buildChartMotionKey, getStaggerStyle } from '../utils/chartAnimation';
+import {
+  classifyScatterQuadrant,
+  computeFunnelConversions,
+  computeParetoSeries,
+  computeScatterQuadrantMeans,
+  computeTableSummaryTotal,
+  evaluateKpiThresholdStatus,
+  formatPieSliceLabel,
+  normalizeStackedColumnRows,
+  resolveVisualColumnFormat,
+} from '../utils/visualFormatting';
 
 interface VisualCardProps {
   visual: VisualConfig;
@@ -92,6 +105,10 @@ interface VisualCardProps {
   onSelect: (visualId: string) => void;
   onUpdate: (visualId: string, patch: Partial<VisualConfig>) => void;
   onMoveOrder?: (visualId: string, direction: -1 | 1) => void;
+  onDuplicate?: (visualId: string) => void;
+  otherPages?: Array<{ id: string; name: string }>;
+  onCopyToPage?: (visualId: string, targetPageId: string) => void;
+  onMoveToPage?: (visualId: string, targetPageId: string) => void;
   onRemove: (visualId: string) => void;
   onFocus?: (visual: VisualConfig) => void;
   onInspectRows?: (visual: VisualConfig) => void;
@@ -103,6 +120,13 @@ interface VisualCardProps {
     key: string,
     options?: { multiSelect?: boolean }
   ) => void;
+  onSetFilterValues?: (
+    sourceVisualId: string,
+    field: string,
+    granularity: DateGranularity,
+    values: string[]
+  ) => void;
+  onToggleFilterGlobal?: (filterId: string) => void;
   onClearVisualFilter: (sourceVisualId: string) => void;
   onDragStartCard: (visualId: string, grabOffsetX: number) => void;
   onDropOnCard: (targetVisualId: string, clientX: number) => void;
@@ -115,7 +139,9 @@ interface VisualCardProps {
 const AGGREGATION_LABELS: Record<VisualConfig['aggregation'], string> = {
   sum: 'Sum',
   average: 'Average',
+  median: 'Median',
   count: 'Count',
+  distinct_count: 'Distinct count',
   min: 'Min',
   max: 'Max',
 };
@@ -159,6 +185,11 @@ interface TooltipPayloadDatum extends CrossHighlightedDatum {
   outlierScore?: number;
   isTrendIntersection?: boolean;
   trendIntersectionKind?: 'exact' | 'crossing' | 'none';
+  movingAvgValue?: number | null;
+  movingAvgWindow?: number;
+  paretoPct?: number;
+  stepConversionPct?: number;
+  totalConversionPct?: number;
 }
 
 interface TrendlineTooltipMetadata {
@@ -330,6 +361,43 @@ function ChartTooltip({
             </p>
           )}
         </div>
+      )}
+
+      {typeof item.paretoPct === 'number' && Number.isFinite(item.paretoPct) && (
+        <p className="mt-1 flex items-center justify-between gap-3 text-[11px] text-amber-600 dark:text-amber-400">
+          <span>Cumulative share:</span>
+          <span className="font-mono font-semibold tabular-nums">
+            {item.paretoPct.toFixed(1)}%
+          </span>
+        </p>
+      )}
+
+      {typeof item.stepConversionPct === 'number' && Number.isFinite(item.stepConversionPct) && (
+        <div className="mt-1 space-y-0.5 border-t border-slate-100 pt-1 text-[11px] dark:border-slate-800">
+          <p className="flex items-center justify-between gap-3 text-emerald-700 dark:text-emerald-400">
+            <span>From prev stage:</span>
+            <span className="font-mono font-semibold tabular-nums">
+              {item.stepConversionPct.toFixed(1)}%
+            </span>
+          </p>
+          {typeof item.totalConversionPct === 'number' && Number.isFinite(item.totalConversionPct) && (
+            <p className="flex items-center justify-between gap-3 text-slate-500 dark:text-slate-400">
+              <span>Of first stage:</span>
+              <span className="font-mono tabular-nums">
+                {item.totalConversionPct.toFixed(1)}%
+              </span>
+            </p>
+          )}
+        </div>
+      )}
+
+      {typeof item.movingAvgValue === 'number' && Number.isFinite(item.movingAvgValue) && (
+        <p className="mt-1 flex items-center justify-between gap-3 text-[11px] text-sky-600 dark:text-sky-400">
+          <span>{item.movingAvgWindow ? `${item.movingAvgWindow}-pt Moving Avg:` : 'Moving Avg:'}</span>
+          <span className="font-mono font-semibold tabular-nums">
+            {formatMetricValue(item.movingAvgValue, aggregation, false, columnFormat)}
+          </span>
+        </p>
       )}
 
       {!item.isForecastPoint &&
@@ -593,11 +661,17 @@ export function VisualCard({
   onSelect,
   onUpdate,
   onMoveOrder,
+  onDuplicate,
+  otherPages = [],
+  onCopyToPage,
+  onMoveToPage,
   onRemove,
   onFocus,
   onInspectRows,
   onExplainChart,
   onToggleFilter,
+  onSetFilterValues,
+  onToggleFilterGlobal,
   onClearVisualFilter,
   onDragStartCard,
   onDropOnCard,
@@ -612,7 +686,18 @@ export function VisualCard({
   const [titleDraft, setTitleDraft] = useState(visual.title);
   const [editingNote, setEditingNote] = useState(false);
   const [noteDraft, setNoteDraft] = useState(visual.note ?? '');
+  const [cardMenuOpen, setCardMenuOpen] = useState(false);
+  const [cardMenuPageAction, setCardMenuPageAction] = useState<'copy' | 'move' | null>(null);
+  const [isExportingCardPng, setIsExportingCardPng] = useState(false);
+  const cardMenuRef = useRef<HTMLDivElement>(null);
   const [slicerSearch, setSlicerSearch] = useState('');
+  const [slicerDropdownOpen, setSlicerDropdownOpen] = useState(false);
+  const slicerDropdownRef = useRef<HTMLDivElement>(null);
+  const [tableSearch, setTableSearch] = useState('');
+  const [tableSort, setTableSort] = useState<{
+    key: 'label' | 'value' | 'share';
+    dir: 'asc' | 'desc';
+  } | null>(null);
   const [isResizing, setIsResizing] = useState(false);
 
   useEffect(() => {
@@ -620,6 +705,45 @@ export function VisualCard({
       setNoteDraft(visual.note ?? '');
     }
   }, [visual.id, visual.note, editingNote]);
+
+  useEffect(() => {
+    if (!slicerDropdownOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (slicerDropdownRef.current && !slicerDropdownRef.current.contains(e.target as Node)) {
+        setSlicerDropdownOpen(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSlicerDropdownOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [slicerDropdownOpen]);
+
+  useEffect(() => {
+    if (!cardMenuOpen) {
+      setCardMenuPageAction(null);
+      return;
+    }
+    const handleOutside = (e: MouseEvent) => {
+      if (cardMenuRef.current && !cardMenuRef.current.contains(e.target as Node)) {
+        setCardMenuOpen(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setCardMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [cardMenuOpen]);
   const [workerAggResult, setWorkerAggResult] = useState<VisualAggregationResult | null>(null);
   const [isComputingWorker, setIsComputingWorker] = useState(false);
   const [hoveredHeatmapCell, setHoveredHeatmapCell] = useState<{
@@ -788,7 +912,7 @@ export function VisualCard({
   const canHighlightOnClick =
     visual.type === 'slicer' || (highlightOnClick && visual.highlightOnClick !== false);
 
-  const displayedTableData = useMemo(() => {
+  const baseTableData = useMemo(() => {
     if (visual.type !== 'table') return chartData;
     if (!hasCrossHighlight || hasSameFieldHighlight) return chartData;
     const subset = chartData.filter((d) => d.filteredCount > 0);
@@ -803,6 +927,29 @@ export function VisualCard({
       return String(a.sortOrder).localeCompare(String(b.sortOrder), undefined, { numeric: true });
     });
   }, [visual.type, visual.sortMode, categoryCol?.type, chartData, hasCrossHighlight, hasSameFieldHighlight]);
+
+  const displayedTableData = useMemo(() => {
+    if (visual.type !== 'table') return chartData;
+    const q = tableSearch.trim().toLowerCase();
+    const filtered = q
+      ? baseTableData.filter((d) => d.label.toLowerCase().includes(q))
+      : baseTableData;
+    if (!tableSort) return filtered;
+    const dirFactor = tableSort.dir === 'asc' ? 1 : -1;
+    return [...filtered].sort((a, b) => {
+      if (tableSort.key === 'label') {
+        return (
+          dirFactor *
+          String(a.label).localeCompare(String(b.label), undefined, { numeric: true })
+        );
+      }
+      // value and share share identical numeric ordering
+      return (
+        dirFactor * (a.value - b.value) ||
+        String(a.sortOrder).localeCompare(String(b.sortOrder), undefined, { numeric: true })
+      );
+    });
+  }, [visual.type, chartData, baseTableData, tableSearch, tableSort]);
 
   const totalTableSum = useMemo(
     () => displayedTableData.reduce((acc, d) => acc + Math.max(0, d.value), 0),
@@ -906,15 +1053,25 @@ export function VisualCard({
     : (COL_SPAN_CLASSES[visual.colSpan] ?? 'md:col-span-6 lg:col-span-6');
   const gridStroke = rechartsTheme.gridStroke;
   const axisTickColor = rechartsTheme.axisTickColor;
-  const valueLabel = activeMeasure
+  const activeValueTransform = visual.valueTransform ?? 'none';
+  const baseValueLabel = activeMeasure
     ? activeMeasure.name
     : visual.aggregation === 'count'
       ? 'Count'
       : `${AGGREGATION_LABELS[visual.aggregation]} of ${effectiveValueField}`;
+  const valueLabel =
+    activeValueTransform === 'percent_of_total'
+      ? `${baseValueLabel} (% of total)`
+      : activeValueTransform === 'running_total'
+        ? `${baseValueLabel} (Running total)`
+        : baseValueLabel;
 
   const matchingGoal = useMemo(
-    () => (activeMeasure ? null : findMatchingGoalForVisual(visual, metricGoals)),
-    [activeMeasure, visual, metricGoals]
+    () =>
+      activeMeasure || activeValueTransform !== 'none'
+        ? null
+        : findMatchingGoalForVisual(visual, metricGoals),
+    [activeMeasure, activeValueTransform, visual, metricGoals]
   );
   const goalTargetLabel = useMemo(
     () => (matchingGoal ? formatGoalTargetLabel(matchingGoal, columnFormats) : null),
@@ -922,11 +1079,35 @@ export function VisualCard({
   );
   const goalLineColor = isDark ? '#34d399' : '#059669';
 
-  const activeColumnFormat = activeMeasure
+  const rawColumnFormat = activeMeasure
     ? columnFormats[activeMeasure.name]
-    : visual.aggregation === 'count'
+    : visual.aggregation === 'count' || visual.aggregation === 'distinct_count'
       ? undefined
       : columnFormats[effectiveValueField];
+  const activeColumnFormat: ColumnNumberFormat | undefined = resolveVisualColumnFormat(
+    rawColumnFormat,
+    visual.numberFormatOverride,
+    activeValueTransform
+  );
+  const activeSecondaryColumnFormat: ColumnNumberFormat | undefined = resolveVisualColumnFormat(
+    columnFormats[resolvedSecondaryValueField],
+    undefined,
+    activeValueTransform
+  );
+  const customTargetValue =
+    typeof visual.targetLineValue === 'number' && Number.isFinite(visual.targetLineValue)
+      ? visual.targetLineValue
+      : null;
+  const customTargetColor = isDark ? '#fbbf24' : '#d97706';
+  const customTargetDisplay =
+    customTargetValue !== null
+      ? `${visual.targetLineLabel?.trim() || 'Target'}: ${formatMetricValue(
+          customTargetValue,
+          visual.aggregation,
+          true,
+          activeColumnFormat
+        )}`
+      : null;
 
   const shouldAnimateChart = !disableCountUp && !prefersReducedMotion();
   const showDataLabels = Boolean(visual.showDataLabels);
@@ -947,6 +1128,7 @@ export function VisualCard({
         drillPath: visual.drillPath,
         topNLimit: visual.topNLimit,
         groupOtherBucket: visual.groupOtherBucket,
+        valueTransform: visual.valueTransform,
       }),
     [
       datasetKey,
@@ -958,6 +1140,7 @@ export function VisualCard({
       visual.drillPath,
       visual.topNLimit,
       visual.groupOtherBucket,
+      visual.valueTransform,
     ]
   );
 
@@ -1000,6 +1183,20 @@ export function VisualCard({
       const sparkGradId = `kpi_spark_${visual.id.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
       const periodComparison =
         (visual.showKpiPeriodComparison ?? true) ? computeKpiPeriodComparison(chartData) : null;
+      const kpiThreshold = evaluateKpiThresholdStatus(kpiResult.value, visual.kpiThresholds);
+      const kpiValueColor = kpiThreshold
+        ? kpiThreshold.status === 'good'
+          ? isDark
+            ? '#34d399'
+            : '#059669'
+          : kpiThreshold.status === 'warn'
+            ? isDark
+              ? '#fbbf24'
+              : '#d97706'
+            : isDark
+              ? '#fb7185'
+              : '#e11d48'
+        : palette.primary;
 
       return (
         <div className="flex h-full flex-col justify-between gap-1 px-4 py-2.5">
@@ -1012,13 +1209,27 @@ export function VisualCard({
             <div className="mt-1 flex flex-wrap items-baseline gap-2">
               <p
                 className="font-display text-2xl font-bold tracking-tight tabular-nums sm:text-3xl"
-                style={{ color: palette.primary }}
+                style={{ color: kpiValueColor }}
               >
                 {formatted}
               </p>
               {formattedBaseline && (
                 <span className="font-mono text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
                   of {formattedBaseline}
+                </span>
+              )}
+              {kpiThreshold && (
+                <span
+                  aria-label={`KPI status: ${kpiThreshold.label}`}
+                  className={`inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                    kpiThreshold.status === 'good'
+                      ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                      : kpiThreshold.status === 'warn'
+                        ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
+                        : 'bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                  }`}
+                >
+                  {kpiThreshold.label}
                 </span>
               )}
               {periodComparison && (
@@ -1554,23 +1765,23 @@ export function VisualCard({
         );
       }
 
-      const flattenedData = stackedData.map((row) => {
-        const rec: Record<string, string | number | boolean> = {
-          key: row.key,
-          label: row.label,
-          total: row.total,
-          count: row.count,
-          isHighlighted: row.isHighlighted,
-        };
-        stackedSeriesKeys.forEach((sk, idx) => {
-          rec[`s_${idx}`] = row.values[sk] ?? 0;
-        });
-        return rec;
-      });
+      const stackedMode = visual.stackedDisplayMode ?? 'stacked';
+      const isPercentStacked = stackedMode === 'percent';
+      const isGroupedMode = stackedMode === 'grouped';
+      const flattenedData = normalizeStackedColumnRows(
+        stackedData,
+        stackedSeriesKeys,
+        stackedMode
+      );
 
       return (
         <ResponsiveContainer width="100%" height="100%">
-          <BarChart key={chartMotionKey} data={flattenedData} margin={{ top: 10, right: 12, left: 4, bottom: 20 }}>
+          <BarChart
+            key={`${chartMotionKey}-${stackedMode}`}
+            data={flattenedData}
+            margin={{ top: 10, right: 12, left: 4, bottom: 20 }}
+            barGap={isGroupedMode ? 3 : undefined}
+          >
             <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={gridStroke} />
             <XAxis
               dataKey="label"
@@ -1586,44 +1797,64 @@ export function VisualCard({
               tick={{ fill: axisTickColor, fontSize: 11 }}
               tickLine={false}
               axisLine={false}
-              width={56}
+              width={isPercentStacked ? 44 : 56}
+              domain={isPercentStacked ? [0, 100] : undefined}
               tickFormatter={(v: number) =>
-                formatMetricValue(v, visual.aggregation, true, activeColumnFormat)
+                isPercentStacked
+                  ? `${Math.round(v)}%`
+                  : formatMetricValue(v, visual.aggregation, true, activeColumnFormat)
               }
             />
             <Tooltip
               cursor={{ fill: isDark ? 'rgba(148,163,184,0.08)' : 'rgba(15,23,42,0.04)' }}
               content={({ active, payload }) => {
                 if (!active || !payload || payload.length === 0) return null;
-                const rowMeta = payload[0]?.payload as {
-                  label?: string;
-                  total?: number;
-                  count?: number;
-                };
+                const rowMeta = payload[0]?.payload as Record<string, string | number> | undefined;
                 return (
                   <div className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs shadow-sm dark:border-slate-700 dark:bg-slate-900">
                     <p className="font-medium text-slate-900 dark:text-slate-100">
-                      {rowMeta?.label ?? ''}
+                      {String(rowMeta?.label ?? '')}
                     </p>
                     <div className="mt-1 space-y-0.5">
-                      {payload.map((entry) => (
-                        <p
-                          key={String(entry.name)}
-                          className="flex items-center justify-between gap-3 font-mono text-[11px] text-slate-700 tabular-nums dark:text-slate-300"
-                        >
-                          <span className="font-sans text-slate-500 dark:text-slate-400">
-                            {String(entry.name ?? '')}
-                          </span>
-                          <span className="font-semibold text-slate-900 dark:text-white">
-                            {formatMetricValue(
-                              Number(entry.value ?? 0),
-                              visual.aggregation,
-                              false,
-                              activeColumnFormat
-                            )}
-                          </span>
-                        </p>
-                      ))}
+                      {payload.map((entry) => {
+                        const dataKeyStr = String(entry.dataKey ?? '');
+                        const rawVal = rowMeta ? Number(rowMeta[`raw_${dataKeyStr}`] ?? 0) : 0;
+                        const pctVal = Number(entry.value ?? 0);
+                        return (
+                          <p
+                            key={String(entry.name)}
+                            className="flex items-center justify-between gap-3 font-mono text-[11px] text-slate-700 tabular-nums dark:text-slate-300"
+                          >
+                            <span className="font-sans text-slate-500 dark:text-slate-400">
+                              {String(entry.name ?? '')}
+                            </span>
+                            <span className="font-semibold text-slate-900 dark:text-white">
+                              {isPercentStacked ? (
+                                <>
+                                  {pctVal.toFixed(1)}%{' '}
+                                  <span className="font-normal text-slate-500 dark:text-slate-400">
+                                    (
+                                    {formatMetricValue(
+                                      rawVal,
+                                      visual.aggregation,
+                                      false,
+                                      activeColumnFormat
+                                    )}
+                                    )
+                                  </span>
+                                </>
+                              ) : (
+                                formatMetricValue(
+                                  Number(entry.value ?? 0),
+                                  visual.aggregation,
+                                  false,
+                                  activeColumnFormat
+                                )
+                              )}
+                            </span>
+                          </p>
+                        );
+                      })}
                     </div>
                     {typeof rowMeta?.total === 'number' && (
                       <p className="mt-1 border-t border-slate-100 pt-1 font-mono text-[11px] text-slate-600 tabular-nums dark:border-slate-800 dark:text-slate-300">
@@ -1645,15 +1876,16 @@ export function VisualCard({
             <Legend wrapperStyle={{ fontSize: '11px', color: axisTickColor }} />
             {stackedSeriesKeys.map((seriesName, idx) => {
               const seriesColor = palette.colors[idx % palette.colors.length];
+              const isTopBar = isGroupedMode || idx === stackedSeriesKeys.length - 1;
               return (
                 <Bar
                   key={seriesName}
                   name={seriesName}
                   dataKey={`s_${idx}`}
-                  stackId="stacked"
+                  stackId={isGroupedMode ? undefined : 'stacked'}
                   fill={seriesColor}
-                  radius={idx === stackedSeriesKeys.length - 1 ? [4, 4, 0, 0] : [0, 0, 0, 0]}
-                  maxBarSize={48}
+                  radius={isTopBar ? [4, 4, 0, 0] : [0, 0, 0, 0]}
+                  maxBarSize={isGroupedMode ? 28 : 48}
                   isAnimationActive={false}
                   className={canHighlightOnClick ? 'cursor-pointer' : undefined}
                   onClick={(_entry, index, e) => {
@@ -1671,7 +1903,28 @@ export function VisualCard({
                       style={getStaggerStyle(rowIdx, shouldAnimateChart, 22, 18)}
                     />
                   ))}
-                  {showDataLabels && idx === stackedSeriesKeys.length - 1 && (
+                  {showDataLabels && isPercentStacked && (
+                    <LabelList
+                      dataKey={`s_${idx}`}
+                      position="center"
+                      fill="#ffffff"
+                      fontSize={9}
+                      formatter={(val: unknown) => {
+                        const num = Number(val);
+                        return Number.isFinite(num) && num >= 12 ? `${Math.round(num)}%` : '';
+                      }}
+                    />
+                  )}
+                  {showDataLabels && isGroupedMode && (
+                    <LabelList
+                      dataKey={`s_${idx}`}
+                      position="top"
+                      fill={axisTickColor}
+                      fontSize={9}
+                      formatter={formatDataLabel}
+                    />
+                  )}
+                  {showDataLabels && stackedMode === 'stacked' && idx === stackedSeriesKeys.length - 1 && (
                     <LabelList
                       dataKey="total"
                       position="top"
@@ -1683,7 +1936,7 @@ export function VisualCard({
                 </Bar>
               );
             })}
-            {matchingGoal && goalTargetLabel && (
+            {!isPercentStacked && matchingGoal && goalTargetLabel && (
               <ReferenceLine
                 y={matchingGoal.targetValue}
                 stroke={goalLineColor}
@@ -1752,7 +2005,7 @@ export function VisualCard({
                   v,
                   visual.secondaryAggregation ?? visual.aggregation,
                   true,
-                  columnFormats[resolvedSecondaryValueField]
+                  activeSecondaryColumnFormat
                 )
               }
             />
@@ -1785,7 +2038,7 @@ export function VisualCard({
                           d.lineValue,
                           visual.secondaryAggregation ?? visual.aggregation,
                           false,
-                          columnFormats[resolvedSecondaryValueField]
+                          activeSecondaryColumnFormat
                         )}
                       </span>
                       {hasDiff && (
@@ -1795,7 +2048,7 @@ export function VisualCard({
                             d.baselineLineValue,
                             visual.secondaryAggregation ?? visual.aggregation,
                             true,
-                            columnFormats[resolvedSecondaryValueField]
+                            activeSecondaryColumnFormat
                           )}
                           )
                         </span>
@@ -1936,6 +2189,23 @@ export function VisualCard({
                 }}
               />
             )}
+            {customTargetValue !== null && customTargetDisplay && (
+              <ReferenceLine
+                yAxisId="left"
+                y={customTargetValue}
+                stroke={customTargetColor}
+                strokeDasharray="5 3"
+                strokeWidth={1.75}
+                ifOverflow="extendDomain"
+                label={{
+                  value: customTargetDisplay,
+                  position: 'insideTopLeft',
+                  fill: customTargetColor,
+                  fontSize: 10,
+                  fontWeight: 600,
+                }}
+              />
+            )}
           </ComposedChart>
         </ResponsiveContainer>
       );
@@ -1949,6 +2219,11 @@ export function VisualCard({
           </div>
         );
       }
+
+      const quadrantMeans = visual.showScatterQuadrants
+        ? computeScatterQuadrantMeans(scatterData)
+        : null;
+      const quadrantLineColor = isDark ? '#94a3b8' : '#64748b';
 
       return (
         <ResponsiveContainer width="100%" height="100%">
@@ -1982,6 +2257,39 @@ export function VisualCard({
                 )
               }
             />
+            {quadrantMeans && (
+              <>
+                <ReferenceLine
+                  x={quadrantMeans.meanX}
+                  stroke={quadrantLineColor}
+                  strokeDasharray="4 4"
+                  strokeWidth={1.25}
+                  label={{
+                    value: `Avg: ${formatMetricValue(quadrantMeans.meanX, visual.aggregation, true, activeColumnFormat)}`,
+                    position: 'insideTopRight',
+                    fill: quadrantLineColor,
+                    fontSize: 10,
+                  }}
+                />
+                <ReferenceLine
+                  y={quadrantMeans.meanY}
+                  stroke={quadrantLineColor}
+                  strokeDasharray="4 4"
+                  strokeWidth={1.25}
+                  label={{
+                    value: `Avg: ${formatMetricValue(
+                      quadrantMeans.meanY,
+                      visual.secondaryAggregation ?? visual.aggregation,
+                      true,
+                      columnFormats[resolvedSecondaryValueField]
+                    )}`,
+                    position: 'insideTopLeft',
+                    fill: quadrantLineColor,
+                    fontSize: 10,
+                  }}
+                />
+              </>
+            )}
             <Tooltip
               cursor={{ strokeDasharray: '3 3' }}
               content={({ active, payload }) => {
@@ -2007,6 +2315,11 @@ export function VisualCard({
                         )}
                       </span>
                     </p>
+                    {quadrantMeans && (
+                      <p className="mt-1 text-[11px] font-medium text-sky-700 dark:text-sky-400">
+                        Quadrant: {classifyScatterQuadrant(pt.x, pt.y, quadrantMeans.meanX, quadrantMeans.meanY)}
+                      </p>
+                    )}
                     <p className="mt-0.5 text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
                       {pt.count.toLocaleString()} {pt.count === 1 ? 'row' : 'rows'}
                     </p>
@@ -2246,9 +2559,24 @@ export function VisualCard({
         );
       }
 
+      const showFunnelConv = Boolean(visual.showFunnelConversion);
+      const renderedFunnelNodes = showFunnelConv
+        ? computeFunnelConversions(funnelNodes).map((node, idx) => {
+            const base = showDataLabels ? formatDataLabel(node.value) : node.label;
+            const suffix = idx === 0 ? '100%' : `${node.stepConversionPct.toFixed(0)}%`;
+            return {
+              ...node,
+              funnelDisplayLabel: `${base} (${suffix})`,
+            };
+          })
+        : funnelNodes;
+
       return (
         <ResponsiveContainer width="100%" height="100%">
-          <FunnelChart key={chartMotionKey} margin={{ top: 8, right: 80, left: 8, bottom: 8 }}>
+          <FunnelChart
+            key={chartMotionKey}
+            margin={{ top: 8, right: showFunnelConv ? 124 : 80, left: 8, bottom: 8 }}
+          >
             <Tooltip
               content={
                 <ChartTooltip
@@ -2260,13 +2588,13 @@ export function VisualCard({
             />
             <Funnel
               dataKey="value"
-              data={funnelNodes}
+              data={renderedFunnelNodes}
               isAnimationActive={false}
               className={canHighlightOnClick ? 'cursor-pointer' : undefined}
               onClick={(entry, index, e) => {
                 e?.stopPropagation?.();
                 const node = entry as unknown as { payload?: { key?: string }; key?: string };
-                const key = node?.payload?.key ?? node?.key ?? funnelNodes[index]?.key;
+                const key = node?.payload?.key ?? node?.key ?? renderedFunnelNodes[index]?.key;
                 if (key) handleItemClick(key, e);
               }}
             >
@@ -2274,15 +2602,15 @@ export function VisualCard({
                 position="right"
                 fill={axisTickColor}
                 stroke="none"
-                dataKey={showDataLabels ? 'value' : 'label'}
+                dataKey={showFunnelConv ? 'funnelDisplayLabel' : showDataLabels ? 'value' : 'label'}
                 fontSize={11}
                 formatter={
-                  showDataLabels
+                  !showFunnelConv && showDataLabels
                     ? (v: unknown) => formatDataLabel(v)
                     : undefined
                 }
               />
-              {funnelNodes.map((entry, idx) => (
+              {renderedFunnelNodes.map((entry, idx) => (
                 <Cell
                   key={entry.key}
                   fill={entry.fill}
@@ -2300,6 +2628,187 @@ export function VisualCard({
     if (visual.type === 'column') {
       const showStackedRemainder =
         hasCrossHighlight && chartData.some((d) => d.remainderValue > 0);
+      const showParetoLine = Boolean(visual.showParetoLine);
+
+      if (showParetoLine) {
+        const paretoData = computeParetoSeries(chartData);
+        const paretoLineColor = isDark ? '#fbbf24' : '#d97706';
+        return (
+          <ResponsiveContainer width="100%" height="100%">
+            <ComposedChart
+              key={chartMotionKey}
+              data={paretoData}
+              margin={{ top: showDataLabels ? 20 : 10, right: 12, left: 4, bottom: 20 }}
+            >
+              <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={gridStroke} />
+              <XAxis
+                dataKey="label"
+                tick={{ fill: axisTickColor, fontSize: 11 }}
+                tickLine={false}
+                axisLine={{ stroke: gridStroke }}
+                interval={paretoData.length > 12 ? 'preserveStartEnd' : 0}
+                angle={paretoData.length > 7 ? -25 : 0}
+                textAnchor={paretoData.length > 7 ? 'end' : 'middle'}
+                height={paretoData.length > 7 ? 46 : 26}
+              />
+              <YAxis
+                yAxisId="left"
+                tick={{ fill: axisTickColor, fontSize: 11 }}
+                tickLine={false}
+                axisLine={false}
+                width={56}
+                tickFormatter={(v: number) =>
+                  formatMetricValue(v, visual.aggregation, true, activeColumnFormat)
+                }
+              />
+              <YAxis
+                yAxisId="pareto"
+                orientation="right"
+                domain={[0, 100]}
+                ticks={[0, 20, 40, 60, 80, 100]}
+                tick={{ fill: paretoLineColor, fontSize: 11 }}
+                tickLine={false}
+                axisLine={false}
+                width={42}
+                tickFormatter={(v: number) => `${v}%`}
+              />
+              <Tooltip
+                cursor={{ fill: isDark ? 'rgba(148,163,184,0.08)' : 'rgba(15,23,42,0.04)' }}
+                content={
+                  <ChartTooltip
+                    aggregation={visual.aggregation}
+                    valueLabel={valueLabel}
+                    columnFormat={activeColumnFormat}
+                  />
+                }
+              />
+              <Legend wrapperStyle={{ fontSize: 11 }} />
+              <Bar
+                yAxisId="left"
+                dataKey="value"
+                name={valueLabel}
+                stackId={showStackedRemainder ? 'cross' : undefined}
+                radius={showStackedRemainder ? [0, 0, 0, 0] : [4, 4, 0, 0]}
+                maxBarSize={48}
+                fill={palette.primary}
+                isAnimationActive={false}
+                className={canHighlightOnClick ? 'cursor-pointer' : undefined}
+                onClick={(_entry, index, e) => {
+                  e?.stopPropagation?.();
+                  const item = paretoData[index];
+                  if (item?.key) handleItemClick(item.key, e);
+                }}
+              >
+                {paretoData.map((entry, idx) => (
+                  <Cell
+                    key={entry.key}
+                    fill={palette.primary}
+                    fillOpacity={entry.isHighlighted ? 1 : 0.22}
+                    className={shouldAnimateChart ? 'animate-chart-bar-y' : undefined}
+                    style={getStaggerStyle(idx, shouldAnimateChart)}
+                  />
+                ))}
+                {showDataLabels && (
+                  <LabelList
+                    dataKey="value"
+                    position="top"
+                    fill={axisTickColor}
+                    fontSize={10}
+                    formatter={formatDataLabel}
+                  />
+                )}
+              </Bar>
+              {showStackedRemainder && (
+                <Bar
+                  yAxisId="left"
+                  dataKey="remainderValue"
+                  stackId="cross"
+                  legendType="none"
+                  radius={[4, 4, 0, 0]}
+                  maxBarSize={48}
+                  isAnimationActive={false}
+                  className={canHighlightOnClick ? 'cursor-pointer' : undefined}
+                  onClick={(_entry, index, e) => {
+                    e?.stopPropagation?.();
+                    const item = paretoData[index];
+                    if (item?.key) handleItemClick(item.key, e);
+                  }}
+                >
+                  {paretoData.map((entry, idx) => (
+                    <Cell
+                      key={`rem_${entry.key}`}
+                      fill={palette.primary}
+                      fillOpacity={0.22}
+                      className={shouldAnimateChart ? 'animate-chart-bar-y' : undefined}
+                      style={getStaggerStyle(idx, shouldAnimateChart)}
+                    />
+                  ))}
+                </Bar>
+              )}
+              <ReferenceLine
+                yAxisId="pareto"
+                y={80}
+                stroke={paretoLineColor}
+                strokeDasharray="4 4"
+                strokeOpacity={0.65}
+                label={{
+                  value: '80%',
+                  position: 'insideTopRight',
+                  fill: paretoLineColor,
+                  fontSize: 10,
+                  fontWeight: 600,
+                }}
+              />
+              {matchingGoal && goalTargetLabel && (
+                <ReferenceLine
+                  yAxisId="left"
+                  y={matchingGoal.targetValue}
+                  stroke={goalLineColor}
+                  strokeDasharray="6 4"
+                  strokeWidth={1.75}
+                  ifOverflow="extendDomain"
+                  label={{
+                    value: goalTargetLabel,
+                    position: 'insideTopRight',
+                    fill: goalLineColor,
+                    fontSize: 10,
+                    fontWeight: 600,
+                  }}
+                />
+              )}
+              {customTargetValue !== null && customTargetDisplay && (
+                <ReferenceLine
+                  yAxisId="left"
+                  y={customTargetValue}
+                  stroke={customTargetColor}
+                  strokeDasharray="5 3"
+                  strokeWidth={1.75}
+                  ifOverflow="extendDomain"
+                  label={{
+                    value: customTargetDisplay,
+                    position: 'insideTopLeft',
+                    fill: customTargetColor,
+                    fontSize: 10,
+                    fontWeight: 600,
+                  }}
+                />
+              )}
+              <Line
+                yAxisId="pareto"
+                type="monotone"
+                dataKey="paretoPct"
+                name="Cumulative %"
+                stroke={paretoLineColor}
+                strokeWidth={2}
+                dot={{ r: 3, fill: paretoLineColor, strokeWidth: 0 }}
+                activeDot={{ r: 4, fill: paretoLineColor }}
+                isAnimationActive={false}
+              />
+            </ComposedChart>
+          </ResponsiveContainer>
+        );
+      }
+
       return (
         <ResponsiveContainer width="100%" height="100%">
           <BarChart
@@ -2405,6 +2914,22 @@ export function VisualCard({
                   value: goalTargetLabel,
                   position: 'insideTopRight',
                   fill: goalLineColor,
+                  fontSize: 10,
+                  fontWeight: 600,
+                }}
+              />
+            )}
+            {customTargetValue !== null && customTargetDisplay && (
+              <ReferenceLine
+                y={customTargetValue}
+                stroke={customTargetColor}
+                strokeDasharray="5 3"
+                strokeWidth={1.75}
+                ifOverflow="extendDomain"
+                label={{
+                  value: customTargetDisplay,
+                  position: 'insideTopLeft',
+                  fill: customTargetColor,
                   fontSize: 10,
                   fontWeight: 600,
                 }}
@@ -2529,6 +3054,22 @@ export function VisualCard({
                 }}
               />
             )}
+            {customTargetValue !== null && customTargetDisplay && (
+              <ReferenceLine
+                x={customTargetValue}
+                stroke={customTargetColor}
+                strokeDasharray="5 3"
+                strokeWidth={1.75}
+                ifOverflow="extendDomain"
+                label={{
+                  value: customTargetDisplay,
+                  position: 'insideBottomRight',
+                  fill: customTargetColor,
+                  fontSize: 10,
+                  fontWeight: 600,
+                }}
+              />
+            )}
           </BarChart>
         </ResponsiveContainer>
       );
@@ -2584,6 +3125,18 @@ export function VisualCard({
       let trendEquation = '';
       let intersectionCount = 0;
 
+      const movingAvgWindow =
+        typeof visual.movingAverageWindow === 'number' && visual.movingAverageWindow >= 2
+          ? Math.round(visual.movingAverageWindow)
+          : 0;
+      const movingAvgValues =
+        movingAvgWindow >= 2 && chartData.length >= 2
+          ? computeMovingAverage(
+              chartData.map((d) => d.value),
+              movingAvgWindow
+            )
+          : [];
+
       interface LinePointDatum extends TooltipPayloadDatum {
         highlightValue: number | null;
         confidenceRange?: [number, number];
@@ -2592,6 +3145,8 @@ export function VisualCard({
       let lineData: LinePointDatum[] = chartData.map((d, idx) => ({
         ...d,
         highlightValue: !hasCrossHighlight || d.filteredCount > 0 ? d.value : null,
+        movingAvgValue: movingAvgValues[idx] ?? null,
+        movingAvgWindow: movingAvgWindow >= 2 ? movingAvgWindow : undefined,
         isAnomaly: anomalies[idx]?.isAnomaly ?? false,
         anomalyMethod,
         anomalyScore: anomalies[idx]?.score,
@@ -2932,6 +3487,38 @@ export function VisualCard({
                     className="pointer-events-none"
                   />
                 ))}
+                {visual.showAreaFill && (
+                  <defs>
+                    <linearGradient
+                      id={`line_area_grad_${visual.id.replace(/[^a-zA-Z0-9_-]/g, '_')}`}
+                      x1="0"
+                      y1="0"
+                      x2="0"
+                      y2="1"
+                    >
+                      <stop
+                        offset="5%"
+                        stopColor={palette.primary}
+                        stopOpacity={isDark ? 0.34 : 0.26}
+                      />
+                      <stop offset="95%" stopColor={palette.primary} stopOpacity={0.02} />
+                    </linearGradient>
+                  </defs>
+                )}
+                {visual.showAreaFill && (
+                  <Area
+                    type={showTrendLine ? 'monotone' : 'linear'}
+                    dataKey="highlightValue"
+                    stroke="none"
+                    fill={`url(#line_area_grad_${visual.id.replace(/[^a-zA-Z0-9_-]/g, '_')})`}
+                    fillOpacity={1}
+                    connectNulls={false}
+                    isAnimationActive={shouldAnimateChart}
+                    animationDuration={420}
+                    legendType="none"
+                    activeDot={false}
+                  />
+                )}
                 <Line
                   type={showTrendLine ? 'monotone' : 'linear'}
                   name={valueLabel}
@@ -3118,6 +3705,21 @@ export function VisualCard({
                     />
                   )}
                 </Line>
+                {movingAvgWindow >= 2 && chartData.length > 1 && (
+                  <Line
+                    type="monotone"
+                    name={`${movingAvgWindow}-pt Moving Avg`}
+                    dataKey="movingAvgValue"
+                    stroke={isDark ? '#38bdf8' : '#0284c7'}
+                    strokeWidth={2}
+                    strokeDasharray="5 3"
+                    dot={false}
+                    activeDot={false}
+                    connectNulls
+                    isAnimationActive={false}
+                    legendType={showLegend ? 'plainline' : 'none'}
+                  />
+                )}
                 {showTrendLine && chartData.length > 1 && (
                   <Line
                     type={trendLineType === 'linear' ? 'linear' : 'monotone'}
@@ -3159,6 +3761,22 @@ export function VisualCard({
                     }}
                   />
                 )}
+                {customTargetValue !== null && customTargetDisplay && (
+                  <ReferenceLine
+                    y={customTargetValue}
+                    stroke={customTargetColor}
+                    strokeDasharray="5 3"
+                    strokeWidth={1.75}
+                    ifOverflow="extendDomain"
+                    label={{
+                      value: customTargetDisplay,
+                      position: 'insideTopLeft',
+                      fill: customTargetColor,
+                      fontSize: 10,
+                      fontWeight: 600,
+                    }}
+                  />
+                )}
               </ComposedChart>
             </ResponsiveContainer>
           </div>
@@ -3169,6 +3787,8 @@ export function VisualCard({
     if (visual.type === 'pie') {
       const pieData = chartData.slice(0, Math.max(10, (visual.topNLimit ?? 0) + 1));
       const pieDataKey = hasCrossHighlight && hasSameFieldHighlight ? 'baselineValue' : 'value';
+      const showPiePercentLabels = Boolean(visual.showPiePercentLabels);
+      const showPieLabels = showDataLabels || showPiePercentLabels;
       return (
         <div className="flex h-full flex-col sm:flex-row">
           <div className="min-h-0 flex-1">
@@ -3190,14 +3810,19 @@ export function VisualCard({
                   cx="50%"
                   cy="50%"
                   innerRadius={visual.donut ? '52%' : 0}
-                  outerRadius={showDataLabels ? '72%' : '82%'}
+                  outerRadius={showPieLabels ? '72%' : '82%'}
                   paddingAngle={visual.donut ? 2 : 1}
                   isAnimationActive={false}
-                  labelLine={showDataLabels}
+                  labelLine={showPieLabels}
                   label={
-                    showDataLabels
+                    showPieLabels
                       ? ({ percent, value }) =>
-                          `${formatDataLabel(value)} (${Math.round((percent ?? 0) * 100)}%)`
+                          formatPieSliceLabel(
+                            formatDataLabel(value),
+                            percent,
+                            showDataLabels,
+                            showPiePercentLabels
+                          )
                       : false
                   }
                   className={canHighlightOnClick ? 'cursor-pointer' : undefined}
@@ -3272,156 +3897,596 @@ export function VisualCard({
 
     if (visual.type === 'table') {
       const useCondFmt = Boolean(visual.tableConditionalFormatting);
-      return (
-        <div className="scrollbar-thin h-full overflow-auto">
-          <table className="w-full border-collapse text-left text-xs">
-            <thead className="sticky top-0 z-10 border-b border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-800/95">
-              <tr>
-                <th className="px-3 py-2 font-medium text-slate-600 dark:text-slate-300">
-                  {effectiveCategoryField}
-                </th>
-                <th className="px-3 py-2 text-right font-medium text-slate-600 dark:text-slate-300">
-                  {valueLabel}
-                </th>
-                <th className="px-3 py-2 text-right font-medium text-slate-600 dark:text-slate-300">
-                  Share
-                </th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {displayedTableData.map((item) => {
-                const isRowSelected = selectedKeys.has(item.key);
-                const dimmed = !item.isHighlighted;
-                const pct =
-                  totalTableSum > 0 ? Math.max(0, (item.value / totalTableSum) * 100) : 0;
-                const intensity =
-                  useCondFmt && maxAbsTableValue > 0
-                    ? Math.min(1, Math.abs(item.value) / maxAbsTableValue)
-                    : 0;
-                const heatTint = useCondFmt
-                  ? item.value >= 0
-                    ? `rgba(16, 185, 129, ${(0.06 + intensity * 0.28).toFixed(3)})`
-                    : `rgba(244, 63, 94, ${(0.06 + intensity * 0.28).toFixed(3)})`
-                  : undefined;
+      const showTableTotals = visual.showTableTotals ?? true;
+      const tableSummary = computeTableSummaryTotal(
+        displayedTableData,
+        visual.aggregation,
+        kpiResult.value,
+        activeValueTransform
+      );
+      const handleTableHeaderSort = (key: 'label' | 'value' | 'share') => {
+        setTableSort((prev) => {
+          if (prev?.key === key) {
+            return { key, dir: prev.dir === 'asc' ? 'desc' : 'asc' };
+          }
+          return { key, dir: key === 'label' ? 'asc' : 'desc' };
+        });
+      };
+      const renderSortIcon = (key: 'label' | 'value' | 'share') => {
+        if (tableSort?.key !== key) {
+          return (
+            <ArrowUpDown
+              className="h-3 w-3 shrink-0 text-slate-400/70 transition-opacity group-hover/th:opacity-100"
+              aria-hidden="true"
+            />
+          );
+        }
+        return tableSort.dir === 'asc' ? (
+          <ArrowUp className="h-3 w-3 shrink-0 text-blue-600 dark:text-blue-400" aria-hidden="true" />
+        ) : (
+          <ArrowDown className="h-3 w-3 shrink-0 text-blue-600 dark:text-blue-400" aria-hidden="true" />
+        );
+      };
+      const getAriaSort = (key: 'label' | 'value' | 'share'): 'ascending' | 'descending' | 'none' => {
+        if (tableSort?.key !== key) return 'none';
+        return tableSort.dir === 'asc' ? 'ascending' : 'descending';
+      };
 
-                return (
-                  <tr
-                    key={item.key}
+      return (
+        <div className="flex h-full flex-col">
+          {baseTableData.length > 0 && (
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-100 px-3 py-1.5 dark:border-slate-800">
+              <div className="relative min-w-0 flex-1">
+                <Search
+                  className="pointer-events-none absolute top-1/2 left-2 h-3 w-3 -translate-y-1/2 text-slate-400"
+                  aria-hidden="true"
+                />
+                <input
+                  type="text"
+                  value={tableSearch}
+                  onChange={(e) => setTableSearch(e.target.value)}
+                  onClick={(e) => e.stopPropagation()}
+                  placeholder={`Search ${effectiveCategoryField}...`}
+                  aria-label={`Search rows in ${visual.title}`}
+                  className="w-full rounded-md border border-slate-200 bg-white py-1 pr-6 pl-6.5 text-[11px] text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-100 dark:placeholder:text-slate-500"
+                />
+                {tableSearch && (
+                  <button
+                    type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      handleItemClick(item.key, e);
+                      setTableSearch('');
                     }}
-                    className={`${canHighlightOnClick ? 'cursor-pointer' : ''} transition-colors ${
-                      isRowSelected
-                        ? 'bg-blue-50 font-medium dark:bg-blue-950/60'
-                        : hasCrossHighlight && item.isHighlighted
-                          ? 'bg-blue-50/50 font-medium hover:bg-blue-50 dark:bg-blue-950/30 dark:hover:bg-blue-950/50'
-                          : 'hover:bg-slate-50 dark:hover:bg-slate-800/60'
-                    } ${dimmed ? 'opacity-35' : 'opacity-100'}`}
+                    aria-label="Clear table search"
+                    className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-700 dark:hover:text-slate-200"
                   >
-                    <td className="max-w-[180px] truncate px-3 py-2 text-slate-800 dark:text-slate-200">
-                      {item.label}
-                    </td>
-                    <td
-                      style={heatTint ? { backgroundColor: heatTint } : undefined}
-                      className="px-3 py-2 text-right font-mono tabular-nums text-slate-900 dark:text-slate-100"
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5 text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
+                {tableSearch.trim() ? (
+                  <span>
+                    {displayedTableData.length} / {baseTableData.length}
+                  </span>
+                ) : (
+                  <span>{baseTableData.length} rows</span>
+                )}
+                {tableSort && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setTableSort(null);
+                    }}
+                    title="Reset table sort order"
+                    className="rounded px-1 py-0.5 text-[10px] font-medium text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/60"
+                  >
+                    Reset
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+          <div className="scrollbar-thin min-h-0 flex-1 overflow-auto">
+            <table className="w-full border-collapse text-left text-xs">
+              <thead className="sticky top-0 z-10 border-b border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-800/95">
+                <tr>
+                  <th
+                    aria-sort={getAriaSort('label')}
+                    className="px-3 py-2 font-medium text-slate-600 dark:text-slate-300"
+                  >
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleTableHeaderSort('label');
+                      }}
+                      className="group/th inline-flex items-center gap-1 text-left transition-colors hover:text-slate-900 dark:hover:text-white"
                     >
+                      <span>{effectiveCategoryField}</span>
+                      {renderSortIcon('label')}
+                    </button>
+                  </th>
+                  <th
+                    aria-sort={getAriaSort('value')}
+                    className="px-3 py-2 text-right font-medium text-slate-600 dark:text-slate-300"
+                  >
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleTableHeaderSort('value');
+                      }}
+                      className="group/th inline-flex items-center justify-end gap-1 transition-colors hover:text-slate-900 dark:hover:text-white"
+                    >
+                      {renderSortIcon('value')}
+                      <span>{valueLabel}</span>
+                    </button>
+                  </th>
+                  <th
+                    aria-sort={getAriaSort('share')}
+                    className="px-3 py-2 text-right font-medium text-slate-600 dark:text-slate-300"
+                  >
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleTableHeaderSort('share');
+                      }}
+                      className="group/th inline-flex items-center justify-end gap-1 transition-colors hover:text-slate-900 dark:hover:text-white"
+                    >
+                      {renderSortIcon('share')}
+                      <span>Share</span>
+                    </button>
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {displayedTableData.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={3}
+                      className="px-3 py-6 text-center text-xs text-slate-500 dark:text-slate-400"
+                    >
+                      <span>No rows match &ldquo;{tableSearch.trim()}&rdquo;</span>
+                      {tableSearch.trim() && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setTableSearch('');
+                          }}
+                          className="ml-2 font-medium text-blue-600 hover:underline dark:text-blue-400"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ) : (
+                  displayedTableData.map((item) => {
+                    const isRowSelected = selectedKeys.has(item.key);
+                    const dimmed = !item.isHighlighted;
+                    const pct =
+                      totalTableSum > 0 ? Math.max(0, (item.value / totalTableSum) * 100) : 0;
+                    const intensity =
+                      useCondFmt && maxAbsTableValue > 0
+                        ? Math.min(1, Math.abs(item.value) / maxAbsTableValue)
+                        : 0;
+                    const heatTint = useCondFmt
+                      ? item.value >= 0
+                        ? `rgba(16, 185, 129, ${(0.06 + intensity * 0.28).toFixed(3)})`
+                        : `rgba(244, 63, 94, ${(0.06 + intensity * 0.28).toFixed(3)})`
+                      : undefined;
+
+                    return (
+                      <tr
+                        key={item.key}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleItemClick(item.key, e);
+                        }}
+                        className={`${canHighlightOnClick ? 'cursor-pointer' : ''} transition-colors ${
+                          isRowSelected
+                            ? 'bg-blue-50 font-medium dark:bg-blue-950/60'
+                            : hasCrossHighlight && item.isHighlighted
+                              ? 'bg-blue-50/50 font-medium hover:bg-blue-50 dark:bg-blue-950/30 dark:hover:bg-blue-950/50'
+                              : 'hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                        } ${dimmed ? 'opacity-35' : 'opacity-100'}`}
+                      >
+                        <td className="max-w-[180px] truncate px-3 py-2 text-slate-800 dark:text-slate-200">
+                          {item.label}
+                        </td>
+                        <td
+                          style={heatTint ? { backgroundColor: heatTint } : undefined}
+                          className="px-3 py-2 text-right font-mono tabular-nums text-slate-900 dark:text-slate-100"
+                        >
+                          {formatMetricValue(
+                            item.value,
+                            visual.aggregation,
+                            false,
+                            activeColumnFormat
+                          )}
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono text-slate-500 tabular-nums dark:text-slate-400">
+                          {useCondFmt ? (
+                            <div className="flex items-center justify-end gap-1.5">
+                              <span className="h-1.5 w-12 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700">
+                                <span
+                                  className="block h-full rounded-full"
+                                  style={{
+                                    width: `${Math.min(100, pct)}%`,
+                                    backgroundColor: palette.primary,
+                                  }}
+                                />
+                              </span>
+                              <span>{pct.toFixed(1)}%</span>
+                            </div>
+                          ) : (
+                            `${pct.toFixed(1)}%`
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+              {showTableTotals && displayedTableData.length > 0 && (
+                <tfoot className="sticky bottom-0 z-10 border-t border-slate-200 bg-slate-50/95 text-xs font-semibold backdrop-blur-xs dark:border-slate-700 dark:bg-slate-800/95">
+                  <tr>
+                    <td className="px-3 py-2 text-slate-700 dark:text-slate-200">
+                      {tableSummary.label}{' '}
+                      <span className="font-normal text-[11px] text-slate-400 tabular-nums dark:text-slate-500">
+                        ({displayedTableData.length})
+                      </span>
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-900 dark:text-slate-100">
                       {formatMetricValue(
-                        item.value,
+                        tableSummary.value,
                         visual.aggregation,
                         false,
                         activeColumnFormat
                       )}
                     </td>
-                    <td className="px-3 py-2 text-right font-mono text-slate-500 tabular-nums dark:text-slate-400">
-                      {useCondFmt ? (
-                        <div className="flex items-center justify-end gap-1.5">
-                          <span className="h-1.5 w-12 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700">
-                            <span
-                              className="block h-full rounded-full"
-                              style={{
-                                width: `${Math.min(100, pct)}%`,
-                                backgroundColor: palette.primary,
-                              }}
-                            />
-                          </span>
-                          <span>{pct.toFixed(1)}%</span>
-                        </div>
-                      ) : (
-                        `${pct.toFixed(1)}%`
-                      )}
+                    <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                      {tableSummary.showTotalShare ? '100.0%' : '—'}
                     </td>
                   </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                </tfoot>
+              )}
+            </table>
+          </div>
         </div>
       );
     }
 
     // Slicer
+    const slicerDisplayMode = visual.slicerDisplayMode ?? 'list';
+    const selectableSlicerKeys = filteredSlicerItems
+      .filter((item) => item.key !== '__other__')
+      .map((item) => item.key);
+    const slicerSummaryLabel =
+      selectedKeys.size === 0
+        ? `All ${effectiveCategoryField} (${chartData.length})`
+        : selectedKeys.size === 1
+          ? (chartData.find((d) => selectedKeys.has(d.key))?.label ?? Array.from(selectedKeys)[0])
+          : `${selectedKeys.size} of ${chartData.length} selected`;
+    const allFilteredSlicerSelected =
+      selectableSlicerKeys.length > 0 &&
+      selectableSlicerKeys.every((key) => selectedKeys.has(key));
+
     return (
       <div className="flex h-full flex-col">
-        {chartData.length > 6 && (
-          <div className="border-b border-slate-100 px-3 py-2 dark:border-slate-800">
-            <div className="relative">
-              <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-              <input
-                type="search"
-                value={slicerSearch}
-                onChange={(e) => setSlicerSearch(e.target.value)}
-                placeholder={`Filter ${effectiveCategoryField}`}
-                aria-label={`Search ${effectiveCategoryField}`}
-                className="w-full rounded border border-slate-200 bg-slate-50 py-1 pr-2 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-              />
+        {chartData.length > 0 && (
+          <div className="flex flex-col gap-1.5 border-b border-slate-100 px-3 py-2 dark:border-slate-800">
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <span className="text-slate-500 tabular-nums dark:text-slate-400">
+                {selectedKeys.size > 0
+                  ? `${selectedKeys.size} of ${chartData.length} selected`
+                  : `${chartData.length} values`}
+              </span>
+              <div className="flex items-center gap-1.5">
+                {ownFilter && onToggleFilterGlobal && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onToggleFilterGlobal(ownFilter.id);
+                    }}
+                    aria-pressed={Boolean(ownFilter.isGlobal)}
+                    title={
+                      ownFilter.isGlobal
+                        ? 'Applied across all pages — click to limit to current page'
+                        : 'Page only — click to apply across all pages'
+                    }
+                    className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
+                      ownFilter.isGlobal
+                        ? 'bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:text-indigo-300'
+                        : 'text-slate-500 hover:bg-slate-100 hover:text-slate-700 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    <Globe className="h-3 w-3 shrink-0" />
+                    <span>{ownFilter.isGlobal ? 'All pages' : 'Page'}</span>
+                  </button>
+                )}
+                {selectableSlicerKeys.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (allFilteredSlicerSelected) {
+                        if (onSetFilterValues) {
+                          const remaining = Array.from(selectedKeys).filter(
+                            (k) => !selectableSlicerKeys.includes(k)
+                          );
+                          onSetFilterValues(
+                            visual.id,
+                            effectiveCategoryField,
+                            effectiveDateGranularity,
+                            remaining
+                          );
+                        } else {
+                          onClearVisualFilter(visual.id);
+                        }
+                      } else if (onSetFilterValues) {
+                        const merged = Array.from(
+                          new Set([...Array.from(selectedKeys), ...selectableSlicerKeys])
+                        );
+                        onSetFilterValues(
+                          visual.id,
+                          effectiveCategoryField,
+                          effectiveDateGranularity,
+                          merged
+                        );
+                      } else {
+                        for (const k of selectableSlicerKeys) {
+                          if (!selectedKeys.has(k)) {
+                            onToggleFilter(
+                              visual.id,
+                              effectiveCategoryField,
+                              effectiveDateGranularity,
+                              k,
+                              { multiSelect: true }
+                            );
+                          }
+                        }
+                      }
+                    }}
+                    className="rounded px-1.5 py-0.5 font-medium text-blue-600 transition-colors hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/60"
+                  >
+                    {allFilteredSlicerSelected ? 'Deselect all' : 'Select all'}
+                  </button>
+                )}
+                {selectedKeys.size > 0 && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onClearVisualFilter(visual.id);
+                    }}
+                    className="rounded px-1.5 py-0.5 font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
             </div>
+            {slicerDisplayMode !== 'dropdown' && chartData.length > 6 && (
+              <div className="relative">
+                <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="search"
+                  value={slicerSearch}
+                  onChange={(e) => setSlicerSearch(e.target.value)}
+                  placeholder={`Filter ${effectiveCategoryField}`}
+                  aria-label={`Search ${effectiveCategoryField}`}
+                  className="w-full rounded border border-slate-200 bg-slate-50 py-1 pr-2 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                />
+              </div>
+            )}
           </div>
         )}
-        <div className="scrollbar-thin flex-1 overflow-y-auto px-2 py-1.5">
-          {filteredSlicerItems.length === 0 ? (
-            <p className="py-4 text-center text-xs text-slate-500 dark:text-slate-400">
-              No matching items.
-            </p>
-          ) : (
-            <ul className="space-y-0.5" role="list">
-              {filteredSlicerItems.map((item) => {
-                const isItemSelected = selectedKeys.has(item.key);
-                const dimmed = !item.isHighlighted;
-                return (
-                  <li key={item.key}>
+        {slicerDisplayMode === 'dropdown' ? (
+          <div ref={slicerDropdownRef} className="relative flex flex-1 flex-col justify-center px-3 py-3">
+            <div className="relative">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setSlicerDropdownOpen((prev) => !prev);
+                }}
+                aria-haspopup="listbox"
+                aria-expanded={slicerDropdownOpen}
+                className="flex w-full items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-left text-xs font-medium text-slate-800 shadow-2xs transition-colors hover:border-slate-300 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:border-slate-600"
+              >
+                <span className="truncate">{slicerSummaryLabel}</span>
+                <ChevronDown
+                  className={`h-4 w-4 shrink-0 text-slate-400 transition-transform ${
+                    slicerDropdownOpen ? 'rotate-180' : ''
+                  }`}
+                  aria-hidden="true"
+                />
+              </button>
+              {slicerDropdownOpen && (
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className="absolute inset-x-0 top-full z-40 mt-1 flex max-h-60 flex-col overflow-hidden rounded-lg border border-slate-200 bg-white shadow-lg dark:border-slate-700 dark:bg-slate-900"
+                >
+                  {chartData.length > 5 && (
+                    <div className="border-b border-slate-100 p-2 dark:border-slate-800">
+                      <div className="relative">
+                        <Search className="pointer-events-none absolute top-1/2 left-2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                        <input
+                          type="search"
+                          value={slicerSearch}
+                          autoFocus
+                          onChange={(e) => setSlicerSearch(e.target.value)}
+                          placeholder={`Filter ${effectiveCategoryField}`}
+                          aria-label={`Search ${effectiveCategoryField}`}
+                          className="w-full rounded border border-slate-200 bg-slate-50 py-1 pr-2 pl-7 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                        />
+                      </div>
+                    </div>
+                  )}
+                  <ul className="scrollbar-thin flex-1 overflow-y-auto p-1.5" role="listbox" aria-multiselectable="true">
+                    {filteredSlicerItems.length === 0 ? (
+                      <li className="py-3 text-center text-xs text-slate-500 dark:text-slate-400">
+                        No matching items.
+                      </li>
+                    ) : (
+                      filteredSlicerItems.map((item) => {
+                        const isItemSelected = selectedKeys.has(item.key);
+                        return (
+                          <li key={item.key} role="option" aria-selected={isItemSelected}>
+                            <button
+                              type="button"
+                              onClick={() => handleItemClick(item.key)}
+                              className={`flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors ${
+                                isItemSelected
+                                  ? 'bg-blue-50 font-medium text-blue-900 dark:bg-blue-950/60 dark:text-blue-100'
+                                  : 'text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
+                              }`}
+                            >
+                              <span className="flex min-w-0 items-center gap-2">
+                                <span
+                                  className={`flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border ${
+                                    isItemSelected
+                                      ? 'border-blue-600 bg-blue-600 text-white'
+                                      : 'border-slate-300 bg-white dark:border-slate-600 dark:bg-slate-800'
+                                  }`}
+                                >
+                                  {isItemSelected && <Check className="h-2.5 w-2.5" />}
+                                </span>
+                                <span className="truncate">{item.label}</span>
+                              </span>
+                              <span className="shrink-0 font-mono text-[10px] text-slate-400 tabular-nums">
+                                {item.filteredCount}
+                              </span>
+                            </button>
+                          </li>
+                        );
+                      })
+                    )}
+                  </ul>
+                </div>
+              )}
+            </div>
+            {selectedKeys.size > 0 && (
+              <div className="mt-2 flex flex-wrap gap-1">
+                {Array.from(selectedKeys)
+                  .slice(0, 6)
+                  .map((k) => {
+                    const match = chartData.find((d) => d.key === k);
+                    return (
+                      <button
+                        key={k}
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleItemClick(k);
+                        }}
+                        className="inline-flex max-w-[140px] items-center gap-1 rounded-full bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700 hover:bg-blue-100 dark:bg-blue-950/60 dark:text-blue-200"
+                      >
+                        <span className="truncate">{match?.label ?? k}</span>
+                        <X className="h-2.5 w-2.5 shrink-0" />
+                      </button>
+                    );
+                  })}
+                {selectedKeys.size > 6 && (
+                  <span className="px-1.5 py-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                    +{selectedKeys.size - 6} more
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        ) : slicerDisplayMode === 'chips' ? (
+          <div className="scrollbar-thin flex-1 overflow-y-auto px-3 py-2.5">
+            {filteredSlicerItems.length === 0 ? (
+              <p className="py-4 text-center text-xs text-slate-500 dark:text-slate-400">
+                No matching items.
+              </p>
+            ) : (
+              <div className="flex flex-wrap gap-1.5" role="group" aria-label={`Filter by ${effectiveCategoryField}`}>
+                {filteredSlicerItems.map((item) => {
+                  const isItemSelected = selectedKeys.has(item.key);
+                  const dimmed = !item.isHighlighted;
+                  return (
                     <button
+                      key={item.key}
                       type="button"
-                      onClick={() => handleItemClick(item.key)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleItemClick(item.key);
+                      }}
                       aria-pressed={isItemSelected}
-                      className={`flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs transition-colors ${
+                      className={`inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ${
                         isItemSelected
-                          ? 'bg-blue-50 font-medium text-blue-900 dark:bg-blue-950/60 dark:text-blue-100'
-                          : 'text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
+                          ? 'border-blue-600 bg-blue-600 text-white shadow-2xs dark:border-blue-500 dark:bg-blue-500'
+                          : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-slate-300 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:bg-slate-700'
                       } ${dimmed ? 'opacity-40' : 'opacity-100'}`}
                     >
-                      <span className="flex min-w-0 items-center gap-2">
-                        <span
-                          className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors ${
-                            isItemSelected
-                              ? 'border-blue-600 bg-blue-600 text-white'
-                              : 'border-slate-300 bg-white dark:border-slate-600 dark:bg-slate-800'
-                          }`}
-                        >
-                          {isItemSelected && <Check className="h-3 w-3" />}
-                        </span>
-                        <span className="truncate">{item.label}</span>
-                      </span>
-                      <span className="shrink-0 font-mono text-[11px] text-slate-400 tabular-nums dark:text-slate-500">
+                      <span className="truncate">{item.label}</span>
+                      <span
+                        className={`font-mono text-[10px] tabular-nums ${
+                          isItemSelected ? 'text-blue-100' : 'text-slate-400 dark:text-slate-500'
+                        }`}
+                      >
                         {item.filteredCount}
                       </span>
                     </button>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="scrollbar-thin flex-1 overflow-y-auto px-2 py-1.5">
+            {filteredSlicerItems.length === 0 ? (
+              <p className="py-4 text-center text-xs text-slate-500 dark:text-slate-400">
+                No matching items.
+              </p>
+            ) : (
+              <ul className="space-y-0.5" role="list">
+                {filteredSlicerItems.map((item) => {
+                  const isItemSelected = selectedKeys.has(item.key);
+                  const dimmed = !item.isHighlighted;
+                  return (
+                    <li key={item.key}>
+                      <button
+                        type="button"
+                        onClick={() => handleItemClick(item.key)}
+                        aria-pressed={isItemSelected}
+                        className={`flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs transition-colors ${
+                          isItemSelected
+                            ? 'bg-blue-50 font-medium text-blue-900 dark:bg-blue-950/60 dark:text-blue-100'
+                            : 'text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
+                        } ${dimmed ? 'opacity-40' : 'opacity-100'}`}
+                      >
+                        <span className="flex min-w-0 items-center gap-2">
+                          <span
+                            className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors ${
+                              isItemSelected
+                                ? 'border-blue-600 bg-blue-600 text-white'
+                                : 'border-slate-300 bg-white dark:border-slate-600 dark:bg-slate-800'
+                            }`}
+                          >
+                            {isItemSelected && <Check className="h-3 w-3" />}
+                          </span>
+                          <span className="truncate">{item.label}</span>
+                        </span>
+                        <span className="shrink-0 font-mono text-[11px] text-slate-400 tabular-nums dark:text-slate-500">
+                          {item.filteredCount}
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        )}
       </div>
     );
   };
@@ -3522,9 +4587,9 @@ export function VisualCard({
             (e.currentTarget as HTMLElement).getBoundingClientRect();
           onDragStartCard(visual.id, e.clientX - cardRect.left);
         }}
-        className={`flex h-11 shrink-0 items-center justify-between gap-2 border-b border-slate-100 px-3 dark:border-slate-800 ${
-          isReadOnly || isFocused ? '' : 'cursor-grab active:cursor-grabbing'
-        }`}
+        className={`flex shrink-0 items-center justify-between gap-2 border-b border-slate-100 px-3 dark:border-slate-800 ${
+          visual.subtitle?.trim() ? 'min-h-11 py-1.5' : 'h-11'
+        } ${isReadOnly || isFocused ? '' : 'cursor-grab active:cursor-grabbing'}`}
       >
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
           {!isReadOnly && !isFocused && (
@@ -3533,43 +4598,50 @@ export function VisualCard({
               aria-hidden="true"
             />
           )}
-          {editingTitle && !isReadOnly ? (
-            <input
-              type="text"
-              value={titleDraft}
-              autoFocus
-              onClick={(e) => e.stopPropagation()}
-              onChange={(e) => setTitleDraft(e.target.value)}
-              onBlur={commitTitle}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') commitTitle();
-                if (e.key === 'Escape') {
+          <div className="min-w-0 flex-1">
+            {editingTitle && !isReadOnly ? (
+              <input
+                type="text"
+                value={titleDraft}
+                autoFocus
+                onClick={(e) => e.stopPropagation()}
+                onChange={(e) => setTitleDraft(e.target.value)}
+                onBlur={commitTitle}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') commitTitle();
+                  if (e.key === 'Escape') {
+                    setTitleDraft(visual.title);
+                    setEditingTitle(false);
+                  }
+                }}
+                aria-label="Edit visual title"
+                className="w-full rounded border border-blue-500 bg-white px-2 py-0.5 text-sm font-semibold text-slate-900 focus:outline-none dark:bg-slate-800 dark:text-slate-100"
+              />
+            ) : isReadOnly ? (
+              <span className="block truncate px-1 py-0.5 font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
+                {visual.title}
+              </span>
+            ) : (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSelect(visual.id);
                   setTitleDraft(visual.title);
-                  setEditingTitle(false);
-                }
-              }}
-              aria-label="Edit visual title"
-              className="w-full rounded border border-blue-500 bg-white px-2 py-0.5 text-sm font-semibold text-slate-900 focus:outline-none dark:bg-slate-800 dark:text-slate-100"
-            />
-          ) : isReadOnly ? (
-            <span className="truncate px-1 py-0.5 font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
-              {visual.title}
-            </span>
-          ) : (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onSelect(visual.id);
-                setTitleDraft(visual.title);
-                setEditingTitle(true);
-              }}
-              title="Click to rename visual"
-              className="truncate rounded px-1 py-0.5 text-left font-display text-sm font-semibold text-slate-900 hover:bg-slate-100 dark:text-slate-100 dark:hover:bg-slate-800"
-            >
-              {visual.title}
-            </button>
-          )}
+                  setEditingTitle(true);
+                }}
+                title="Click to rename visual"
+                className="block max-w-full truncate rounded px-1 py-0.5 text-left font-display text-sm font-semibold text-slate-900 hover:bg-slate-100 dark:text-slate-100 dark:hover:bg-slate-800"
+              >
+                {visual.title}
+              </button>
+            )}
+            {visual.subtitle?.trim() && (
+              <p className="truncate px-1 text-[11px] leading-tight text-slate-500 dark:text-slate-400">
+                {visual.subtitle.trim()}
+              </p>
+            )}
+          </div>
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
@@ -3691,6 +4763,175 @@ export function VisualCard({
               <Maximize2 className="h-3.5 w-3.5" />
             </button>
           )}
+          <div className="relative" ref={cardMenuRef}>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onSelect(visual.id);
+                setCardMenuOpen((prev) => !prev);
+              }}
+              aria-label={`More actions for ${visual.title}`}
+              aria-expanded={cardMenuOpen}
+              aria-haspopup="menu"
+              title="Card actions (Export PNG/CSV, Duplicate)"
+              className="rounded p-1 text-slate-400 opacity-60 transition-opacity hover:bg-slate-100 hover:text-slate-700 group-hover:opacity-100 focus-visible:opacity-100 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+            >
+              <MoreVertical className="h-3.5 w-3.5" />
+            </button>
+
+            {cardMenuOpen && (
+              <div
+                role="menu"
+                onClick={(e) => e.stopPropagation()}
+                className="absolute right-0 z-40 mt-1 w-48 rounded-lg border border-slate-200 bg-white py-1 shadow-lg dark:border-slate-700 dark:bg-slate-900"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={isExportingCardPng}
+                  onClick={async () => {
+                    setCardMenuOpen(false);
+                    const el = cardRef.current;
+                    if (!el) return;
+                    setIsExportingCardPng(true);
+                    try {
+                      await new Promise<void>((resolve) =>
+                        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+                      );
+                      await exportVisualPng(el, visual.title, isDark);
+                    } finally {
+                      setIsExportingCardPng(false);
+                    }
+                  }}
+                  className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:text-slate-200 dark:hover:bg-slate-800"
+                >
+                  <ImageIcon className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
+                  Export card PNG
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={!activeAggResult}
+                  onClick={() => {
+                    setCardMenuOpen(false);
+                    if (!activeAggResult) return;
+                    exportVisualAggregatedCsv({
+                      visual,
+                      aggResult: activeAggResult,
+                      valueLabel,
+                      secondaryValueLabel: resolvedSecondaryValueField,
+                    });
+                  }}
+                  className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:text-slate-200 dark:hover:bg-slate-800"
+                >
+                  <Download className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
+                  Export card CSV
+                </button>
+                {!isReadOnly && (onDuplicate || (otherPages.length > 0 && (onCopyToPage || onMoveToPage))) && (
+                  <>
+                    <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+                    {onDuplicate && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setCardMenuOpen(false);
+                          onDuplicate(visual.id);
+                        }}
+                        className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                      >
+                        <Copy className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
+                        Duplicate card
+                      </button>
+                    )}
+                    {otherPages.length > 0 && onCopyToPage && (
+                      <div>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          aria-expanded={cardMenuPageAction === 'copy'}
+                          onClick={() =>
+                            setCardMenuPageAction((prev) => (prev === 'copy' ? null : 'copy'))
+                          }
+                          className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-xs text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                        >
+                          <span className="flex items-center gap-2">
+                            <Copy className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
+                            Copy to page
+                          </span>
+                          <ChevronRight
+                            className={`h-3.5 w-3.5 text-slate-400 transition-transform ${
+                              cardMenuPageAction === 'copy' ? 'rotate-90' : ''
+                            }`}
+                          />
+                        </button>
+                        {cardMenuPageAction === 'copy' && (
+                          <div className="bg-slate-50/80 py-1 dark:bg-slate-800/60">
+                            {otherPages.map((pg) => (
+                              <button
+                                key={`copy-${pg.id}`}
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  setCardMenuOpen(false);
+                                  onCopyToPage(visual.id, pg.id);
+                                }}
+                                className="flex w-full items-center truncate py-1 pl-8 pr-3 text-left text-xs text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-700/70 dark:hover:text-white"
+                              >
+                                <span className="truncate">{pg.name}</span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                    {otherPages.length > 0 && onMoveToPage && (
+                      <div>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          aria-expanded={cardMenuPageAction === 'move'}
+                          onClick={() =>
+                            setCardMenuPageAction((prev) => (prev === 'move' ? null : 'move'))
+                          }
+                          className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-xs text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                        >
+                          <span className="flex items-center gap-2">
+                            <ArrowRight className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
+                            Move to page
+                          </span>
+                          <ChevronRight
+                            className={`h-3.5 w-3.5 text-slate-400 transition-transform ${
+                              cardMenuPageAction === 'move' ? 'rotate-90' : ''
+                            }`}
+                          />
+                        </button>
+                        {cardMenuPageAction === 'move' && (
+                          <div className="bg-slate-50/80 py-1 dark:bg-slate-800/60">
+                            {otherPages.map((pg) => (
+                              <button
+                                key={`move-${pg.id}`}
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  setCardMenuOpen(false);
+                                  onMoveToPage(visual.id, pg.id);
+                                }}
+                                className="flex w-full items-center truncate py-1 pl-8 pr-3 text-left text-xs text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-700/70 dark:hover:text-white"
+                              >
+                                <span className="truncate">{pg.name}</span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+          </div>
           {!isReadOnly && !isFocused && (
             <button
               type="button"
@@ -3821,7 +5062,11 @@ export function VisualCard({
       ) : null}
 
       {/* Body */}
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-1.5">
+      <div
+        className={`flex min-h-0 flex-1 flex-col p-1.5 ${
+          visual.type === 'slicer' && slicerDropdownOpen ? 'overflow-visible z-30' : 'overflow-hidden'
+        }`}
+      >
         {canDrill && (
           <nav
             aria-label="Date drill-down path"

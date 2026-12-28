@@ -28,8 +28,11 @@ import {
   ColumnSchema,
   DateGranularity,
   MeasureDef,
+  SlicerDisplayMode,
   SortMode,
+  StackedDisplayMode,
   TrendLineType,
+  ValueTransformMode,
   VisualConfig,
   VisualType,
   YAxisNumberFormat,
@@ -608,6 +611,15 @@ export function SettingsPanel({
     selectedVisual.type === 'treemap' ||
     selectedVisual.type === 'funnel' ||
     selectedVisual.type === 'table';
+  const showValueTransform =
+    selectedVisual.type === 'bar' ||
+    selectedVisual.type === 'column' ||
+    selectedVisual.type === 'line' ||
+    selectedVisual.type === 'combo' ||
+    selectedVisual.type === 'pie' ||
+    selectedVisual.type === 'treemap' ||
+    selectedVisual.type === 'funnel' ||
+    selectedVisual.type === 'table';
 
   const handleResetToDefaults = () => {
     const type = selectedVisual.type;
@@ -696,6 +708,10 @@ export function SettingsPanel({
       enableDrillDown: false,
       drillPath: undefined,
       tableConditionalFormatting: false,
+      showTableTotals: true,
+      showAreaFill: false,
+      stackedDisplayMode: 'stacked',
+      slicerDisplayMode: 'list',
       showXAxis: true,
       showYAxis: true,
       yAxisFormat: 'none',
@@ -704,11 +720,22 @@ export function SettingsPanel({
       showDots: true,
       showTooltip: true,
       showDataLabels: false,
+      showParetoLine: false,
+      showPiePercentLabels: false,
+      showScatterQuadrants: false,
+      showFunnelConversion: false,
+      subtitle: undefined,
       showKpiPeriodComparison: true,
+      kpiThresholds: undefined,
+      numberFormatOverride: undefined,
+      targetLineValue: undefined,
+      targetLineLabel: undefined,
+      movingAverageWindow: undefined,
       seasonalityDetection: false,
       sortMode: defaultSortMode,
       topNLimit: undefined,
       groupOtherBucket: true,
+      valueTransform: 'none',
       note: undefined,
       noteCollapsed: false,
       colSpan: layout.colSpan,
@@ -790,6 +817,29 @@ export function SettingsPanel({
             value={selectedVisual.title}
             onChange={(e) => onUpdateVisual(selectedVisual.id, { title: e.target.value })}
             className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+          />
+        </div>
+
+        {/* Subtitle */}
+        <div>
+          <label
+            htmlFor="vis-subtitle-input"
+            className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300"
+          >
+            Subtitle (optional)
+          </label>
+          <input
+            id="vis-subtitle-input"
+            type="text"
+            value={selectedVisual.subtitle ?? ''}
+            onChange={(e) => {
+              const val = e.target.value;
+              onUpdateVisual(selectedVisual.id, {
+                subtitle: val.length > 0 ? val : undefined,
+              });
+            }}
+            placeholder="e.g. USD, excluding refunds"
+            className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
           />
         </div>
 
@@ -1059,7 +1109,9 @@ export function SettingsPanel({
                   >
                     <option value="sum">Sum</option>
                     <option value="average">Average</option>
+                    <option value="median">Median</option>
                     <option value="count">Count</option>
+                    <option value="distinct_count">Distinct Count</option>
                     <option value="min">Min</option>
                     <option value="max">Max</option>
                   </select>
@@ -1131,7 +1183,9 @@ export function SettingsPanel({
                   >
                     <option value="sum">Sum</option>
                     <option value="average">Average</option>
+                    <option value="median">Median</option>
                     <option value="count">Count</option>
+                    <option value="distinct_count">Distinct Count</option>
                     <option value="min">Min</option>
                     <option value="max">Max</option>
                   </select>
@@ -1212,17 +1266,248 @@ export function SettingsPanel({
           </div>
         )}
 
-        {/* Donut Style Toggle */}
+        {/* Value Calculation (Percent of Total / Running Total) */}
+        {showValueTransform && (
+          <div>
+            <label
+              htmlFor="vis-value-transform-select"
+              className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300"
+            >
+              Value calculation
+            </label>
+            <select
+              id="vis-value-transform-select"
+              value={selectedVisual.valueTransform ?? 'none'}
+              onChange={(e) =>
+                onUpdateVisual(selectedVisual.id, {
+                  valueTransform: e.target.value as ValueTransformMode,
+                })
+              }
+              className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            >
+              <option value="none">Raw value (default)</option>
+              <option value="percent_of_total">% of total</option>
+              {selectedVisual.type !== 'pie' && (
+                <option value="running_total">Cumulative running total</option>
+              )}
+            </select>
+          </div>
+        )}
+
+        {/* Custom Target Reference Line */}
+        {(selectedVisual.type === 'column' ||
+          selectedVisual.type === 'bar' ||
+          selectedVisual.type === 'line' ||
+          selectedVisual.type === 'combo') && (
+          <div className="space-y-2 rounded-md border border-slate-200 p-2.5 dark:border-slate-700">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                Target reference line
+              </span>
+              {selectedVisual.targetLineValue !== undefined && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateVisual(selectedVisual.id, {
+                      targetLineValue: undefined,
+                      targetLineLabel: undefined,
+                    })
+                  }
+                  className="text-[11px] font-medium text-blue-600 hover:underline dark:text-blue-400"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label
+                  htmlFor="vis-target-line-val"
+                  className="mb-0.5 block text-[10px] text-slate-500 dark:text-slate-400"
+                >
+                  Target value
+                </label>
+                <input
+                  id="vis-target-line-val"
+                  type="number"
+                  step="any"
+                  value={selectedVisual.targetLineValue ?? ''}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    if (raw === '') {
+                      onUpdateVisual(selectedVisual.id, { targetLineValue: undefined });
+                      return;
+                    }
+                    const num = Number(raw);
+                    if (Number.isFinite(num)) {
+                      onUpdateVisual(selectedVisual.id, { targetLineValue: num });
+                    }
+                  }}
+                  placeholder="e.g. 50000"
+                  className="w-full rounded border border-slate-200 bg-white px-2 py-1 text-xs text-slate-900 placeholder:text-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="vis-target-line-label"
+                  className="mb-0.5 block text-[10px] text-slate-500 dark:text-slate-400"
+                >
+                  Label
+                </label>
+                <input
+                  id="vis-target-line-label"
+                  type="text"
+                  maxLength={24}
+                  value={selectedVisual.targetLineLabel ?? ''}
+                  onChange={(e) =>
+                    onUpdateVisual(selectedVisual.id, {
+                      targetLineLabel: e.target.value || undefined,
+                    })
+                  }
+                  placeholder="Target"
+                  className="w-full rounded border border-slate-200 bg-white px-2 py-1 text-xs text-slate-900 placeholder:text-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                />
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Column Chart Pareto Toggle */}
+        {selectedVisual.type === 'column' && (
+          <div className="flex items-center justify-between rounded-md border border-slate-200 px-3 py-2 dark:border-slate-700">
+            <label
+              htmlFor="vis-column-pareto"
+              className="cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-300"
+            >
+              Pareto cumulative % line
+            </label>
+            <button
+              id="vis-column-pareto"
+              type="button"
+              role="switch"
+              aria-checked={Boolean(selectedVisual.showParetoLine)}
+              aria-label="Pareto cumulative % line"
+              onClick={() => {
+                const next = !selectedVisual.showParetoLine;
+                onUpdateVisual(
+                  selectedVisual.id,
+                  next
+                    ? { showParetoLine: true, sortMode: 'value-desc' }
+                    : { showParetoLine: false }
+                );
+              }}
+              className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${
+                selectedVisual.showParetoLine
+                  ? 'bg-blue-600 dark:bg-blue-500'
+                  : 'bg-slate-300 dark:bg-slate-600'
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
+                  selectedVisual.showParetoLine ? 'translate-x-4' : 'translate-x-0'
+                }`}
+              />
+            </button>
+          </div>
+        )}
+
+        {/* Scatter Plot Quadrant Lines Toggle */}
+        {selectedVisual.type === 'scatter' && (
+          <div className="flex items-center justify-between rounded-md border border-slate-200 px-3 py-2 dark:border-slate-700">
+            <label
+              htmlFor="vis-scatter-quadrants"
+              className="cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-300"
+            >
+              Average quadrant lines
+            </label>
+            <button
+              id="vis-scatter-quadrants"
+              type="button"
+              role="switch"
+              aria-checked={Boolean(selectedVisual.showScatterQuadrants)}
+              aria-label="Average quadrant lines"
+              onClick={() =>
+                onUpdateVisual(selectedVisual.id, {
+                  showScatterQuadrants: !selectedVisual.showScatterQuadrants,
+                })
+              }
+              className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${
+                selectedVisual.showScatterQuadrants
+                  ? 'bg-blue-600 dark:bg-blue-500'
+                  : 'bg-slate-300 dark:bg-slate-600'
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
+                  selectedVisual.showScatterQuadrants ? 'translate-x-4' : 'translate-x-0'
+                }`}
+              />
+            </button>
+          </div>
+        )}
+
+        {/* Funnel Step Conversion Toggle */}
+        {selectedVisual.type === 'funnel' && (
+          <div className="flex items-center justify-between rounded-md border border-slate-200 px-3 py-2 dark:border-slate-700">
+            <label
+              htmlFor="vis-funnel-conversion"
+              className="cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-300"
+            >
+              Step conversion %
+            </label>
+            <button
+              id="vis-funnel-conversion"
+              type="button"
+              role="switch"
+              aria-checked={Boolean(selectedVisual.showFunnelConversion)}
+              aria-label="Step conversion %"
+              onClick={() =>
+                onUpdateVisual(selectedVisual.id, {
+                  showFunnelConversion: !selectedVisual.showFunnelConversion,
+                })
+              }
+              className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${
+                selectedVisual.showFunnelConversion
+                  ? 'bg-blue-600 dark:bg-blue-500'
+                  : 'bg-slate-300 dark:bg-slate-600'
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
+                  selectedVisual.showFunnelConversion ? 'translate-x-4' : 'translate-x-0'
+                }`}
+              />
+            </button>
+          </div>
+        )}
+
+        {/* Donut & Slice Percent Label Toggles */}
         {selectedVisual.type === 'pie' && (
-          <label className="flex cursor-pointer items-center justify-between rounded-md border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 dark:border-slate-700 dark:text-slate-300">
-            <span>Donut style</span>
-            <input
-              type="checkbox"
-              checked={Boolean(selectedVisual.donut)}
-              onChange={(e) => onUpdateVisual(selectedVisual.id, { donut: e.target.checked })}
-              className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
-            />
-          </label>
+          <div className="space-y-2">
+            <label className="flex cursor-pointer items-center justify-between rounded-md border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 dark:border-slate-700 dark:text-slate-300">
+              <span>Donut style</span>
+              <input
+                type="checkbox"
+                checked={Boolean(selectedVisual.donut)}
+                onChange={(e) => onUpdateVisual(selectedVisual.id, { donut: e.target.checked })}
+                className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+              />
+            </label>
+            <label className="flex cursor-pointer items-center justify-between rounded-md border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 dark:border-slate-700 dark:text-slate-300">
+              <span>Slice percent labels</span>
+              <input
+                type="checkbox"
+                checked={Boolean(selectedVisual.showPiePercentLabels)}
+                onChange={(e) =>
+                  onUpdateVisual(selectedVisual.id, { showPiePercentLabels: e.target.checked })
+                }
+                className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+              />
+            </label>
+          </div>
         )}
 
         {/* Gauge Target */}
@@ -1257,46 +1542,288 @@ export function SettingsPanel({
           </div>
         )}
 
-        {/* Table Conditional Formatting */}
+        {/* Table Options */}
         {selectedVisual.type === 'table' && (
-          <label className="flex cursor-pointer items-center justify-between rounded-md border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 dark:border-slate-700 dark:text-slate-300">
-            <span>Conditional formatting</span>
-            <input
-              type="checkbox"
-              checked={Boolean(selectedVisual.tableConditionalFormatting)}
-              onChange={(e) =>
-                onUpdateVisual(selectedVisual.id, {
-                  tableConditionalFormatting: e.target.checked,
-                })
-              }
-              className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
-            />
-          </label>
+          <div className="space-y-1.5">
+            <label className="flex cursor-pointer items-center justify-between rounded-md border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 dark:border-slate-700 dark:text-slate-300">
+              <span>Conditional formatting</span>
+              <input
+                type="checkbox"
+                checked={Boolean(selectedVisual.tableConditionalFormatting)}
+                onChange={(e) =>
+                  onUpdateVisual(selectedVisual.id, {
+                    tableConditionalFormatting: e.target.checked,
+                  })
+                }
+                className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+              />
+            </label>
+            <label className="flex cursor-pointer items-center justify-between rounded-md border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 dark:border-slate-700 dark:text-slate-300">
+              <span>Show totals row</span>
+              <input
+                type="checkbox"
+                checked={selectedVisual.showTableTotals ?? true}
+                onChange={(e) =>
+                  onUpdateVisual(selectedVisual.id, {
+                    showTableTotals: e.target.checked,
+                  })
+                }
+                className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+              />
+            </label>
+          </div>
         )}
 
-        {/* KPI Period Comparison Toggle */}
+        {/* Stacked Column Display Mode */}
+        {selectedVisual.type === 'stacked_column' && (
+          <div className="space-y-1.5">
+            <span className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+              Comparison mode
+            </span>
+            <div
+              className="grid grid-cols-3 gap-1 rounded-lg border border-slate-200 bg-slate-50 p-1 dark:border-slate-700 dark:bg-slate-800/60"
+              role="radiogroup"
+              aria-label="Stacked column comparison mode"
+            >
+              {(
+                [
+                  { id: 'stacked', label: 'Stacked' },
+                  { id: 'percent', label: '100%' },
+                  { id: 'grouped', label: 'Grouped' },
+                ] as Array<{ id: StackedDisplayMode; label: string }>
+              ).map((opt) => {
+                const active = (selectedVisual.stackedDisplayMode ?? 'stacked') === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    onClick={() =>
+                      onUpdateVisual(selectedVisual.id, { stackedDisplayMode: opt.id })
+                    }
+                    className={`rounded-md px-2 py-1.5 text-[11px] font-medium transition-colors ${
+                      active
+                        ? 'bg-white text-blue-700 shadow-2xs dark:bg-slate-900 dark:text-blue-300'
+                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Slicer Display Mode */}
+        {selectedVisual.type === 'slicer' && (
+          <div className="space-y-1.5">
+            <span className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+              Display mode
+            </span>
+            <div
+              className="grid grid-cols-3 gap-1 rounded-lg border border-slate-200 bg-slate-50 p-1 dark:border-slate-700 dark:bg-slate-800/60"
+              role="radiogroup"
+              aria-label="Slicer display mode"
+            >
+              {(
+                [
+                  { id: 'list', label: 'List' },
+                  { id: 'chips', label: 'Chips' },
+                  { id: 'dropdown', label: 'Dropdown' },
+                ] as Array<{ id: SlicerDisplayMode; label: string }>
+              ).map((opt) => {
+                const active = (selectedVisual.slicerDisplayMode ?? 'list') === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    onClick={() =>
+                      onUpdateVisual(selectedVisual.id, { slicerDisplayMode: opt.id })
+                    }
+                    className={`rounded-md px-2 py-1.5 text-[11px] font-medium transition-colors ${
+                      active
+                        ? 'bg-white text-blue-700 shadow-2xs dark:bg-slate-900 dark:text-blue-300'
+                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* KPI Options */}
         {selectedVisual.type === 'kpi' && (
-          <div className="rounded-md border border-slate-200 px-3 py-2 dark:border-slate-700">
-            <div className="flex items-center justify-between">
+          <div className="space-y-2.5">
+            <div className="rounded-md border border-slate-200 px-3 py-2 dark:border-slate-700">
+              <div className="flex items-center justify-between">
+                <label
+                  htmlFor="vis-kpi-period-comparison"
+                  className="cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-300"
+                >
+                  Period comparison badge
+                </label>
+                <button
+                  id="vis-kpi-period-comparison"
+                  type="button"
+                  role="switch"
+                  aria-checked={selectedVisual.showKpiPeriodComparison ?? true}
+                  aria-label="Period comparison badge"
+                  onClick={() =>
+                    onUpdateVisual(selectedVisual.id, {
+                      showKpiPeriodComparison: !(selectedVisual.showKpiPeriodComparison ?? true),
+                    })
+                  }
+                  className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${
+                    (selectedVisual.showKpiPeriodComparison ?? true)
+                      ? 'bg-blue-600 dark:bg-blue-500'
+                      : 'bg-slate-300 dark:bg-slate-600'
+                  }`}
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
+                      (selectedVisual.showKpiPeriodComparison ?? true)
+                        ? 'translate-x-4'
+                        : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+              <p className="mt-1 text-[10px] text-slate-400 dark:text-slate-500">
+                Compares latest time period vs previous period when a date column is available
+              </p>
+            </div>
+
+            <div className="space-y-2 rounded-md border border-slate-200 p-2.5 dark:border-slate-700">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Color thresholds
+                </span>
+                {(selectedVisual.kpiThresholds?.goodAbove !== undefined ||
+                  selectedVisual.kpiThresholds?.warnAbove !== undefined) && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateVisual(selectedVisual.id, { kpiThresholds: undefined })
+                    }
+                    className="text-[11px] font-medium text-blue-600 hover:underline dark:text-blue-400"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label
+                    htmlFor="vis-kpi-good-threshold"
+                    className="mb-1 block text-[11px] text-emerald-700 dark:text-emerald-400"
+                  >
+                    {selectedVisual.kpiThresholds?.invertDirection ? 'Good (<=)' : 'Good (>=)'}
+                  </label>
+                  <input
+                    id="vis-kpi-good-threshold"
+                    type="number"
+                    step="any"
+                    value={selectedVisual.kpiThresholds?.goodAbove ?? ''}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      const num = raw === '' ? undefined : Number(raw);
+                      if (raw !== '' && !Number.isFinite(num)) return;
+                      const next = {
+                        ...selectedVisual.kpiThresholds,
+                        goodAbove: num,
+                      };
+                      const empty =
+                        next.goodAbove === undefined && next.warnAbove === undefined;
+                      onUpdateVisual(selectedVisual.id, {
+                        kpiThresholds: empty ? undefined : next,
+                      });
+                    }}
+                    placeholder="e.g. 10000"
+                    className="w-full rounded border border-slate-200 bg-white px-2 py-1 text-xs text-slate-900 placeholder:text-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="vis-kpi-warn-threshold"
+                    className="mb-1 block text-[11px] text-amber-700 dark:text-amber-400"
+                  >
+                    {selectedVisual.kpiThresholds?.invertDirection ? 'Warn (<=)' : 'Warn (>=)'}
+                  </label>
+                  <input
+                    id="vis-kpi-warn-threshold"
+                    type="number"
+                    step="any"
+                    value={selectedVisual.kpiThresholds?.warnAbove ?? ''}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      const num = raw === '' ? undefined : Number(raw);
+                      if (raw !== '' && !Number.isFinite(num)) return;
+                      const next = {
+                        ...selectedVisual.kpiThresholds,
+                        warnAbove: num,
+                      };
+                      const empty =
+                        next.goodAbove === undefined && next.warnAbove === undefined;
+                      onUpdateVisual(selectedVisual.id, {
+                        kpiThresholds: empty ? undefined : next,
+                      });
+                    }}
+                    placeholder="e.g. 5000"
+                    className="w-full rounded border border-slate-200 bg-white px-2 py-1 text-xs text-slate-900 placeholder:text-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  />
+                </div>
+              </div>
+              <label className="flex cursor-pointer items-center justify-between text-[11px] text-slate-600 dark:text-slate-300">
+                <span>Lower is better (e.g. cost, churn)</span>
+                <input
+                  type="checkbox"
+                  checked={Boolean(selectedVisual.kpiThresholds?.invertDirection)}
+                  onChange={(e) =>
+                    onUpdateVisual(selectedVisual.id, {
+                      kpiThresholds: {
+                        ...selectedVisual.kpiThresholds,
+                        invertDirection: e.target.checked,
+                      },
+                    })
+                  }
+                  className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                />
+              </label>
+            </div>
+          </div>
+        )}
+
+        {/* Line Chart Options */}
+        {selectedVisual.type === 'line' && (
+          <div className="settings-panel-line-chart-options space-y-2.5">
+            <div className="flex items-center justify-between rounded-md border border-slate-200 px-3 py-2 dark:border-slate-700">
               <label
-                htmlFor="vis-kpi-period-comparison"
+                htmlFor="vis-line-area-fill"
                 className="cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-300"
               >
-                Period comparison badge
+                Area fill under line
               </label>
               <button
-                id="vis-kpi-period-comparison"
+                id="vis-line-area-fill"
                 type="button"
                 role="switch"
-                aria-checked={selectedVisual.showKpiPeriodComparison ?? true}
-                aria-label="Period comparison badge"
+                aria-checked={Boolean(selectedVisual.showAreaFill)}
+                aria-label="Area fill under line"
                 onClick={() =>
                   onUpdateVisual(selectedVisual.id, {
-                    showKpiPeriodComparison: !(selectedVisual.showKpiPeriodComparison ?? true),
+                    showAreaFill: !selectedVisual.showAreaFill,
                   })
                 }
                 className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${
-                  (selectedVisual.showKpiPeriodComparison ?? true)
+                  selectedVisual.showAreaFill
                     ? 'bg-blue-600 dark:bg-blue-500'
                     : 'bg-slate-300 dark:bg-slate-600'
                 }`}
@@ -1304,22 +1831,37 @@ export function SettingsPanel({
                 <span
                   aria-hidden="true"
                   className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
-                    (selectedVisual.showKpiPeriodComparison ?? true)
-                      ? 'translate-x-4'
-                      : 'translate-x-0'
+                    selectedVisual.showAreaFill ? 'translate-x-4' : 'translate-x-0'
                   }`}
                 />
               </button>
             </div>
-            <p className="mt-1 text-[10px] text-slate-400 dark:text-slate-500">
-              Compares latest time period vs previous period when a date column is available
-            </p>
-          </div>
-        )}
 
-        {/* Line Chart Options */}
-        {selectedVisual.type === 'line' && (
-          <div className="settings-panel-line-chart-options space-y-2.5">
+            <div>
+              <label
+                htmlFor="vis-moving-avg-window"
+                className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300"
+              >
+                Moving average overlay
+              </label>
+              <select
+                id="vis-moving-avg-window"
+                value={selectedVisual.movingAverageWindow ?? 0}
+                onChange={(e) => {
+                  const w = Number(e.target.value);
+                  onUpdateVisual(selectedVisual.id, {
+                    movingAverageWindow: w >= 2 ? w : undefined,
+                  });
+                }}
+                className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+              >
+                <option value={0}>Off</option>
+                <option value={3}>3-period moving avg</option>
+                <option value={5}>5-period moving avg</option>
+                <option value={7}>7-period moving avg</option>
+                <option value={12}>12-period moving avg</option>
+              </select>
+            </div>
             <div>
               <label
                 htmlFor="vis-trend-line-type"
@@ -2308,6 +2850,191 @@ export function SettingsPanel({
               </p>
             </div>
           )}
+
+        {/* Inline Format Override (per-visual) */}
+        {showValueAndAgg && (
+          <div className="space-y-2 rounded-md border border-slate-200 p-2.5 dark:border-slate-700">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                Format override (this card)
+              </span>
+              {selectedVisual.numberFormatOverride && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateVisual(selectedVisual.id, { numberFormatOverride: undefined })
+                  }
+                  className="text-[11px] font-medium text-blue-600 hover:underline dark:text-blue-400"
+                >
+                  Inherit
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-4 gap-1">
+              {[
+                { label: 'Auto', patch: null },
+                { label: '$', patch: { prefix: '$', suffix: '', decimals: 2 } },
+                { label: '%', patch: { prefix: '', suffix: '%', decimals: 1 } },
+                { label: 'K/M', patch: { compact: true } },
+              ].map((preset) => {
+                const ov = selectedVisual.numberFormatOverride;
+                const active =
+                  preset.patch === null
+                    ? !ov
+                    : preset.label === '$'
+                      ? ov?.prefix === '$'
+                      : preset.label === '%'
+                        ? ov?.suffix === '%'
+                        : Boolean(ov?.compact);
+                return (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() =>
+                      onUpdateVisual(selectedVisual.id, {
+                        numberFormatOverride:
+                          preset.patch === null
+                            ? undefined
+                            : {
+                                ...selectedVisual.numberFormatOverride,
+                                ...preset.patch,
+                              },
+                      })
+                    }
+                    className={`rounded border px-1.5 py-1 text-[11px] font-medium transition-colors ${
+                      active
+                        ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-300'
+                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="grid grid-cols-3 gap-1.5">
+              <div>
+                <label
+                  htmlFor="vis-fmt-prefix"
+                  className="mb-0.5 block text-[10px] text-slate-500 dark:text-slate-400"
+                >
+                  Prefix
+                </label>
+                <input
+                  id="vis-fmt-prefix"
+                  type="text"
+                  maxLength={8}
+                  value={selectedVisual.numberFormatOverride?.prefix ?? ''}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    const next: ColumnNumberFormat = {
+                      ...selectedVisual.numberFormatOverride,
+                      prefix: val === '' ? undefined : val,
+                    };
+                    const empty =
+                      next.prefix === undefined &&
+                      next.suffix === undefined &&
+                      next.decimals === undefined &&
+                      next.compact === undefined;
+                    onUpdateVisual(selectedVisual.id, {
+                      numberFormatOverride: empty ? undefined : next,
+                    });
+                  }}
+                  placeholder="Inherit"
+                  className="w-full rounded border border-slate-200 bg-white px-2 py-1 text-xs text-slate-900 placeholder:text-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="vis-fmt-suffix"
+                  className="mb-0.5 block text-[10px] text-slate-500 dark:text-slate-400"
+                >
+                  Suffix
+                </label>
+                <input
+                  id="vis-fmt-suffix"
+                  type="text"
+                  maxLength={8}
+                  value={selectedVisual.numberFormatOverride?.suffix ?? ''}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    const next: ColumnNumberFormat = {
+                      ...selectedVisual.numberFormatOverride,
+                      suffix: val === '' ? undefined : val,
+                    };
+                    const empty =
+                      next.prefix === undefined &&
+                      next.suffix === undefined &&
+                      next.decimals === undefined &&
+                      next.compact === undefined;
+                    onUpdateVisual(selectedVisual.id, {
+                      numberFormatOverride: empty ? undefined : next,
+                    });
+                  }}
+                  placeholder="Inherit"
+                  className="w-full rounded border border-slate-200 bg-white px-2 py-1 text-xs text-slate-900 placeholder:text-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="vis-fmt-decimals"
+                  className="mb-0.5 block text-[10px] text-slate-500 dark:text-slate-400"
+                >
+                  Decimals
+                </label>
+                <select
+                  id="vis-fmt-decimals"
+                  value={
+                    selectedVisual.numberFormatOverride?.decimals === undefined
+                      ? 'inherit'
+                      : String(selectedVisual.numberFormatOverride.decimals)
+                  }
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    const next: ColumnNumberFormat = {
+                      ...selectedVisual.numberFormatOverride,
+                      decimals: raw === 'inherit' ? undefined : Number(raw),
+                    };
+                    const empty =
+                      next.prefix === undefined &&
+                      next.suffix === undefined &&
+                      next.decimals === undefined &&
+                      next.compact === undefined;
+                    onUpdateVisual(selectedVisual.id, {
+                      numberFormatOverride: empty ? undefined : next,
+                    });
+                  }}
+                  className="w-full rounded border border-slate-200 bg-white px-1.5 py-1 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                >
+                  <option value="inherit">Auto</option>
+                  <option value="0">0</option>
+                  <option value="1">1</option>
+                  <option value="2">2</option>
+                </select>
+              </div>
+            </div>
+            <label className="flex cursor-pointer items-center justify-between text-[11px] text-slate-600 dark:text-slate-300">
+              <span>Compact notation (K / M / B)</span>
+              <input
+                type="checkbox"
+                checked={Boolean(
+                  selectedVisual.numberFormatOverride?.compact ??
+                    columnFormats[selectedVisual.valueField]?.compact
+                )}
+                onChange={(e) => {
+                  const next: ColumnNumberFormat = {
+                    ...selectedVisual.numberFormatOverride,
+                    compact: e.target.checked,
+                  };
+                  onUpdateVisual(selectedVisual.id, {
+                    numberFormatOverride: next,
+                  });
+                }}
+                className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+              />
+            </label>
+          </div>
+        )}
 
         {/* Color Palette */}
         <div>

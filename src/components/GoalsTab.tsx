@@ -301,7 +301,9 @@ export function GoalsTab({
                 >
                   <option value="sum">Sum</option>
                   <option value="average">Average</option>
+                  <option value="median">Median</option>
                   <option value="count">Count</option>
+                  <option value="distinct_count">Distinct Count</option>
                   <option value="min">Minimum</option>
                   <option value="max">Maximum</option>
                 </select>

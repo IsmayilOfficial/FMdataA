@@ -2,6 +2,7 @@ import {
   BarChart3,
   Check,
   ChevronDown,
+  ClipboardPaste,
   Cloud,
   Database,
   Download,
@@ -59,6 +60,7 @@ interface TopToolbarProps {
   onZoomChange?: (zoom: number) => void;
   onToggleTheme: () => void;
   onUploadDataClick: () => void;
+  onPasteDataClick?: () => void;
   onImportCsvExcelClick: () => void;
   onLoadSampleClick: () => void;
   onOpenDataPreview: () => void;
@@ -98,6 +100,7 @@ export function TopToolbar({
   onZoomChange,
   onToggleTheme,
   onUploadDataClick,
+  onPasteDataClick,
   onImportCsvExcelClick,
   onLoadSampleClick,
   onOpenDataPreview,
@@ -356,6 +359,20 @@ export function TopToolbar({
                       <Upload className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
                       {t('Upload file', 'Fayl yüklə')}
                     </button>
+                    {onPasteDataClick && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setOpenMenu(null);
+                          onPasteDataClick();
+                        }}
+                        className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                      >
+                        <ClipboardPaste className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
+                        {t('Paste CSV / TSV data', 'CSV / TSV mətni yapışdır')}
+                      </button>
+                    )}
                     <button
                       type="button"
                       role="menuitem"

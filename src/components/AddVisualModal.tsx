@@ -132,7 +132,10 @@ export function AddVisualModal({
 
   const buildDefaultTitle = () => {
     if (isCorrelationHeatmap) return 'Numeric correlation matrix';
-    const aggWord = aggregation.charAt(0).toUpperCase() + aggregation.slice(1);
+    const aggWord =
+      aggregation === 'distinct_count'
+        ? 'Distinct count'
+        : aggregation.charAt(0).toUpperCase() + aggregation.slice(1);
     const valTitle = isMeasureSelected
       ? valueField
       : aggregation === 'count'
@@ -486,7 +489,9 @@ export function AddVisualModal({
                   >
                     <option value="sum">Sum</option>
                     <option value="average">Average</option>
+                    <option value="median">Median</option>
                     <option value="count">Count</option>
+                    <option value="distinct_count">Distinct Count</option>
                     <option value="min">Min</option>
                     <option value="max">Max</option>
                   </select>

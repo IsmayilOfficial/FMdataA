@@ -1,12 +1,15 @@
 import {
+  Check,
   ChevronLeft,
   ChevronRight,
   FileText,
   Maximize,
   Minimize,
   Pause,
+  Pencil,
   Play,
   RotateCcw,
+  StickyNote,
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -41,7 +44,9 @@ interface PresentationModeProps {
   executiveBrief?: ExecutiveBriefSummary | null;
   highlightOnClick: boolean;
   isDark: boolean;
+  isReadOnly?: boolean;
   onSelectPage: (pageId: string) => void;
+  onUpdatePageSpeakerNotes?: (pageId: string, speakerNotes: string) => void;
   onToggleFilter: (
     sourceVisualId: string,
     field: string,
@@ -72,7 +77,9 @@ export function PresentationMode({
   executiveBrief,
   highlightOnClick,
   isDark,
+  isReadOnly = false,
   onSelectPage,
+  onUpdatePageSpeakerNotes,
   onToggleFilter,
   onClearVisualFilter,
   onClearAllFilters,
@@ -86,6 +93,9 @@ export function PresentationMode({
   const [intervalSec, setIntervalSec] = useState<number>(20);
   const [progressPct, setProgressPct] = useState(0);
   const [showBrief, setShowBrief] = useState(true);
+  const [showNotes, setShowNotes] = useState(false);
+  const [editingNotes, setEditingNotes] = useState(false);
+  const [notesDraft, setNotesDraft] = useState('');
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   const activeIndex = useMemo(() => {
@@ -114,6 +124,7 @@ export function PresentationMode({
     if (!open) {
       setIsPlaying(false);
       setProgressPct(0);
+      setEditingNotes(false);
       if (typeof document !== 'undefined' && document.fullscreenElement) {
         void document.exitFullscreen().catch(() => undefined);
       }
@@ -121,6 +132,25 @@ export function PresentationMode({
     }
     setProgressPct(0);
   }, [open]);
+
+  // Keep speaker notes draft synced with the active slide
+  useEffect(() => {
+    setEditingNotes(false);
+    setNotesDraft(activePage?.speakerNotes ?? '');
+  }, [activePage?.id, activePage?.speakerNotes]);
+
+  const commitSpeakerNotes = useCallback(() => {
+    if (!activePage || isReadOnly || !onUpdatePageSpeakerNotes) {
+      setEditingNotes(false);
+      return;
+    }
+    const nextValue = notesDraft.trim();
+    const prevValue = (activePage.speakerNotes ?? '').trim();
+    if (nextValue !== prevValue) {
+      onUpdatePageSpeakerNotes(activePage.id, notesDraft);
+    }
+    setEditingNotes(false);
+  }, [activePage, isReadOnly, onUpdatePageSpeakerNotes, notesDraft]);
 
   // Track container width for crisp responsive charts
   useEffect(() => {
@@ -135,7 +165,7 @@ export function PresentationMode({
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [open, activePageId]);
+  }, [open, activePageId, showNotes]);
 
   // Sync fullscreen status
   useEffect(() => {
@@ -194,11 +224,20 @@ export function PresentationMode({
           target.tagName === 'SELECT' ||
           target.tagName === 'BUTTON');
 
+      const isTextEntry =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+
       if (e.key === 'Escape') {
+        if (isTextEntry) return;
         e.preventDefault();
         onClose();
         return;
       }
+      if (isTextEntry) return;
       if (e.key === 'ArrowRight' || e.key === 'PageDown') {
         e.preventDefault();
         goNext();
@@ -207,6 +246,11 @@ export function PresentationMode({
       if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
         e.preventDefault();
         goPrev();
+        return;
+      }
+      if ((e.key === 'n' || e.key === 'N') && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        setShowNotes((prev) => !prev);
         return;
       }
       if (e.key === ' ' && !isInteractive && totalPages > 1) {
@@ -221,6 +265,8 @@ export function PresentationMode({
   if (!open || !activePage) return null;
 
   const pageHasFilters = filters.length > 0;
+  const activeSpeakerNotes = activePage.speakerNotes?.trim() ?? '';
+  const canEditSpeakerNotes = !isReadOnly && Boolean(onUpdatePageSpeakerNotes);
 
   return (
     <div
@@ -274,6 +320,26 @@ export function PresentationMode({
           )}
           <button
             type="button"
+            onClick={() => setShowNotes((prev) => !prev)}
+            aria-pressed={showNotes}
+            title={t('Toggle speaker notes (N)', 'Spiker qeydlərini aç/bağla (N)')}
+            className={`relative inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors ${
+              showNotes
+                ? 'border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
+                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+            }`}
+          >
+            <StickyNote className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">{t('Notes', 'Qeydlər')}</span>
+            {activeSpeakerNotes && (
+              <span
+                className="h-1.5 w-1.5 rounded-full bg-amber-500"
+                aria-hidden="true"
+              />
+            )}
+          </button>
+          <button
+            type="button"
             onClick={toggleFullscreen}
             title={
               isFullscreen
@@ -296,105 +362,232 @@ export function PresentationMode({
         </div>
       </header>
 
-      {/* Main slide canvas */}
-      <main className="scrollbar-thin flex-1 overflow-y-auto px-6 pt-5 pb-24">
-        <div className="mx-auto max-w-[1440px] space-y-4">
-          {showBrief && executiveBrief && (
-            <div className="rounded-xl border border-slate-200/90 bg-white px-5 py-3.5 shadow-2xs dark:border-slate-800 dark:bg-slate-900">
-              <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-                <p className="text-sm font-medium text-slate-800 dark:text-slate-100">
-                  {executiveBrief.headline}
+      {/* Main slide canvas + optional speaker notes rail */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
+        <main className="scrollbar-thin min-w-0 flex-1 overflow-y-auto px-6 pt-5 pb-24">
+          <div className="mx-auto max-w-[1440px] space-y-4">
+            {showBrief && executiveBrief && (
+              <div className="rounded-xl border border-slate-200/90 bg-white px-5 py-3.5 shadow-2xs dark:border-slate-800 dark:bg-slate-900">
+                <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+                  <p className="text-sm font-medium text-slate-800 dark:text-slate-100">
+                    {executiveBrief.headline}
+                  </p>
+                  {executiveBrief.metrics.length > 0 && (
+                    <div className="flex shrink-0 flex-wrap items-center gap-4">
+                      {executiveBrief.metrics.slice(0, 4).map((m) => (
+                        <div key={m.label} className="text-right">
+                          <div className="text-[10px] font-medium tracking-wide text-slate-400 uppercase">
+                            {m.label}
+                          </div>
+                          <div className="font-display text-sm font-bold text-slate-900 tabular-nums dark:text-slate-50">
+                            {typeof m.numericValue === 'number' && Number.isFinite(m.numericValue) ? (
+                              <AnimatedMetricText
+                                value={m.numericValue}
+                                resetKey={datasetKey}
+                                durationMs={460}
+                                format={(v) =>
+                                  (m.maxFractionDigits === 0 ? Math.round(v) : v).toLocaleString(
+                                    undefined,
+                                    {
+                                      maximumFractionDigits: m.maxFractionDigits ?? 1,
+                                    }
+                                  )
+                                }
+                              />
+                            ) : (
+                              m.value
+                            )}
+                            {m.delta && (
+                              <span
+                                className={`ml-1.5 text-[11px] font-semibold ${
+                                  m.deltaPositive === false
+                                    ? 'text-red-600 dark:text-red-400'
+                                    : 'text-emerald-600 dark:text-emerald-400'
+                                }`}
+                              >
+                                {m.delta}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {activePage.visuals.length === 0 ? (
+              <div className="flex min-h-[380px] items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white/70 p-10 text-center dark:border-slate-700 dark:bg-slate-900/50">
+                <p className="text-sm text-slate-500 dark:text-slate-400">
+                  {t(
+                    'This page has no visuals yet.',
+                    'Bu səhifədə hələ vizual element yoxdur.'
+                  )}
                 </p>
-                {executiveBrief.metrics.length > 0 && (
-                  <div className="flex shrink-0 flex-wrap items-center gap-4">
-                    {executiveBrief.metrics.slice(0, 4).map((m) => (
-                      <div key={m.label} className="text-right">
-                        <div className="text-[10px] font-medium tracking-wide text-slate-400 uppercase">
-                          {m.label}
-                        </div>
-                        <div className="font-display text-sm font-bold text-slate-900 tabular-nums dark:text-slate-50">
-                          {typeof m.numericValue === 'number' && Number.isFinite(m.numericValue) ? (
-                            <AnimatedMetricText
-                              value={m.numericValue}
-                              resetKey={datasetKey}
-                              durationMs={460}
-                              format={(v) =>
-                                (m.maxFractionDigits === 0 ? Math.round(v) : v).toLocaleString(
-                                  undefined,
-                                  {
-                                    maximumFractionDigits: m.maxFractionDigits ?? 1,
-                                  }
-                                )
-                              }
-                            />
-                          ) : (
-                            m.value
-                          )}
-                          {m.delta && (
-                            <span
-                              className={`ml-1.5 text-[11px] font-semibold ${
-                                m.deltaPositive === false
-                                  ? 'text-red-600 dark:text-red-400'
-                                  : 'text-emerald-600 dark:text-emerald-400'
-                              }`}
-                            >
-                              {m.delta}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
+              </div>
+            ) : (
+              <div ref={gridRef} className="grid grid-cols-12 gap-4">
+                {activePage.visuals.map((visual, idx) => (
+                  <VisualCard
+                    key={`present-${activePage.id}-${visual.id}`}
+                    visual={visual}
+                    datasetKey={datasetKey}
+                    columns={columns}
+                    measures={measures}
+                    rows={rows}
+                    filters={filters}
+                    columnFormats={columnFormats}
+                    metricGoals={metricGoals}
+                    slicerVisualIds={slicerVisualIds}
+                    isSelected={false}
+                    isDark={isDark}
+                    isReadOnly
+                    highlightOnClick={highlightOnClick}
+                    gridContainerWidth={gridWidth}
+                    zoomScale={1}
+                    onSelect={() => {}}
+                    onUpdate={() => {}}
+                    onRemove={() => {}}
+                    onToggleFilter={onToggleFilter}
+                    onClearVisualFilter={onClearVisualFilter}
+                    onDragStartCard={() => {}}
+                    onDropOnCard={() => {}}
+                    isDragTarget={false}
+                    entranceDelayMs={Math.min(idx, 5) * 35}
+                    onDragEnterCard={() => {}}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+        </main>
+
+        {showNotes && (
+          <aside
+            aria-label={t('Speaker notes', 'Spiker qeydləri')}
+            className="flex max-h-64 shrink-0 flex-col border-t border-slate-200 bg-white/95 backdrop-blur-sm lg:max-h-none lg:w-80 lg:border-t-0 lg:border-l xl:w-96 dark:border-slate-800 dark:bg-slate-900/95"
+          >
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-200/80 px-4 py-3 dark:border-slate-800">
+              <div className="flex min-w-0 items-center gap-2">
+                <StickyNote className="h-4 w-4 shrink-0 text-amber-500" aria-hidden="true" />
+                <div className="min-w-0">
+                  <h2 className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    {t('Speaker notes', 'Spiker qeydləri')}
+                  </h2>
+                  <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                    {activePage.name} · {activeIndex + 1}/{totalPages}
+                  </p>
+                </div>
+              </div>
+              <div className="flex shrink-0 items-center gap-1">
+                {canEditSpeakerNotes && !editingNotes && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNotesDraft(activePage.speakerNotes ?? '');
+                      setEditingNotes(true);
+                    }}
+                    className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+                  >
+                    <Pencil className="h-3 w-3" />
+                    <span>{activeSpeakerNotes ? t('Edit', 'Redaktə') : t('Add', 'Əlavə et')}</span>
+                  </button>
                 )}
+                <button
+                  type="button"
+                  onClick={() => setShowNotes(false)}
+                  aria-label={t('Close speaker notes', 'Spiker qeydlərini bağla')}
+                  className="flex h-7 w-7 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
               </div>
             </div>
-          )}
 
-          {activePage.visuals.length === 0 ? (
-            <div className="flex min-h-[380px] items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white/70 p-10 text-center dark:border-slate-700 dark:bg-slate-900/50">
-              <p className="text-sm text-slate-500 dark:text-slate-400">
-                {t(
-                  'This page has no visuals yet.',
-                  'Bu səhifədə hələ vizual element yoxdur.'
-                )}
-              </p>
+            <div className="scrollbar-thin flex-1 overflow-y-auto p-4 pb-20 lg:pb-24">
+              {editingNotes && canEditSpeakerNotes ? (
+                <div className="flex h-full flex-col gap-2.5">
+                  <textarea
+                    value={notesDraft}
+                    autoFocus
+                    onChange={(e) => setNotesDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        e.stopPropagation();
+                        setNotesDraft(activePage.speakerNotes ?? '');
+                        setEditingNotes(false);
+                      } else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                        e.preventDefault();
+                        commitSpeakerNotes();
+                      }
+                    }}
+                    rows={8}
+                    maxLength={4000}
+                    placeholder={t(
+                      'Write talking points, key callouts, or Q&A reminders for this slide…',
+                      'Bu slayd üçün danışılacaq əsas məqamları və qeydləri yazın…'
+                    )}
+                    aria-label={t('Edit speaker notes for this slide', 'Bu slayd üçün spiker qeydlərini redaktə et')}
+                    className="min-h-[140px] w-full flex-1 resize-none rounded-lg border border-amber-300 bg-amber-50/30 p-3 text-xs leading-relaxed text-slate-800 placeholder:text-slate-400 focus:border-amber-500 focus:outline-none dark:border-amber-700 dark:bg-slate-800 dark:text-slate-100"
+                  />
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] text-slate-400 dark:text-slate-500">
+                      Ctrl/⌘+Enter {t('to save', 'yadda saxlamaq üçün')}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setNotesDraft(activePage.speakerNotes ?? '');
+                          setEditingNotes(false);
+                        }}
+                        className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                      >
+                        {t('Cancel', 'Ləğv et')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={commitSpeakerNotes}
+                        className="inline-flex items-center gap-1 rounded-md bg-amber-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-amber-700"
+                      >
+                        <Check className="h-3 w-3" />
+                        <span>{t('Save', 'Saxla')}</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ) : activeSpeakerNotes ? (
+                <div className="whitespace-pre-wrap text-xs leading-relaxed text-slate-700 dark:text-slate-200">
+                  {activeSpeakerNotes}
+                </div>
+              ) : (
+                <div className="flex flex-col items-start gap-2 rounded-lg border border-dashed border-slate-200 p-4 text-xs text-slate-500 dark:border-slate-700 dark:text-slate-400">
+                  <p>
+                    {t(
+                      'No speaker notes for this slide yet.',
+                      'Bu slayd üçün hələ spiker qeydi əlavə edilməyib.'
+                    )}
+                  </p>
+                  {canEditSpeakerNotes && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNotesDraft('');
+                        setEditingNotes(true);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-md bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800 hover:bg-amber-100 dark:bg-amber-950/60 dark:text-amber-300"
+                    >
+                      <Pencil className="h-3 w-3" />
+                      <span>{t('Add talking points', 'Qeyd əlavə et')}</span>
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
-          ) : (
-            <div ref={gridRef} className="grid grid-cols-12 gap-4">
-              {activePage.visuals.map((visual, idx) => (
-                <VisualCard
-                  key={`present-${activePage.id}-${visual.id}`}
-                  visual={visual}
-                  datasetKey={datasetKey}
-                  columns={columns}
-                  measures={measures}
-                  rows={rows}
-                  filters={filters}
-                  columnFormats={columnFormats}
-                  metricGoals={metricGoals}
-                  slicerVisualIds={slicerVisualIds}
-                  isSelected={false}
-                  isDark={isDark}
-                  isReadOnly
-                  highlightOnClick={highlightOnClick}
-                  gridContainerWidth={gridWidth}
-                  zoomScale={1}
-                  onSelect={() => {}}
-                  onUpdate={() => {}}
-                  onRemove={() => {}}
-                  onToggleFilter={onToggleFilter}
-                  onClearVisualFilter={onClearVisualFilter}
-                  onDragStartCard={() => {}}
-                  onDropOnCard={() => {}}
-                  isDragTarget={false}
-                  entranceDelayMs={Math.min(idx, 5) * 35}
-                  onDragEnterCard={() => {}}
-                />
-              ))}
-            </div>
-          )}
-        </div>
-      </main>
+          </aside>
+        )}
+      </div>
 
       {/* Bottom floating HUD dock */}
       <div className="pointer-events-none fixed inset-x-0 bottom-4 z-50 flex justify-center px-4">

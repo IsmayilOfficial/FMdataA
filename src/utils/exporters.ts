@@ -11,6 +11,7 @@ import {
   VisualConfig,
 } from '../types/bi';
 import type { ExecutiveBriefSummary } from './analystClient';
+import type { VisualAggregationResult } from './aggregator';
 import { detectDateOrderForValues, parseDateValue, parseNumericValue } from './dataParser';
 import { getRelativeDatePresetLabel } from './relativeDates';
 import { normalizeReportDocument } from './storage';
@@ -651,6 +652,11 @@ export async function exportReportPptx(params: {
         }
       }
 
+      const notesText = page.speakerNotes?.trim();
+      if (notesText && typeof slide.addNotes === 'function') {
+        slide.addNotes(notesText);
+      }
+
       slide.addText(
         `Mini BI · Page ${idx + 1} of ${report.pages.length} · Exported ${new Date().toLocaleDateString()}`,
         {
@@ -718,6 +724,120 @@ export async function exportCanvasPng(
     cacheBust: true,
   });
   downloadDataUrl(dataUrl, `${sanitizeFileSlug(pageName)}.png`);
+}
+
+export async function exportVisualPng(
+  element: HTMLElement,
+  visualTitle: string,
+  isDark: boolean
+): Promise<void> {
+  const dataUrl = await toPng(element, {
+    pixelRatio: 2,
+    backgroundColor: isDark ? '#0f172a' : '#ffffff',
+    cacheBust: true,
+  });
+  downloadDataUrl(dataUrl, `${sanitizeFileSlug(visualTitle || 'chart')}.png`);
+}
+
+export function buildVisualAggregatedCsv(params: {
+  visual: VisualConfig;
+  aggResult: VisualAggregationResult;
+  valueLabel: string;
+  secondaryValueLabel?: string;
+}): string {
+  const { visual, aggResult, valueLabel, secondaryValueLabel } = params;
+  const rowsAsCsv: Array<Array<string | number>> = [];
+
+  if (visual.type === 'kpi' || visual.type === 'gauge') {
+    rowsAsCsv.push(['Metric', 'Value', 'Row Count']);
+    rowsAsCsv.push([
+      valueLabel,
+      aggResult.kpiResult.value,
+      aggResult.kpiResult.count,
+    ]);
+  } else if (visual.type === 'combo' && aggResult.comboData) {
+    rowsAsCsv.push([
+      'Category',
+      valueLabel,
+      secondaryValueLabel || visual.secondaryValueField || 'Secondary',
+      'Row Count',
+    ]);
+    for (const d of aggResult.comboData) {
+      rowsAsCsv.push([d.label, d.barValue, d.lineValue, d.count]);
+    }
+  } else if (visual.type === 'scatter' && aggResult.scatterData) {
+    rowsAsCsv.push([
+      'Group',
+      valueLabel,
+      secondaryValueLabel || visual.secondaryValueField || 'Y Metric',
+      'Row Count',
+    ]);
+    for (const d of aggResult.scatterData) {
+      rowsAsCsv.push([d.label, d.x, d.y, d.count]);
+    }
+  } else if (visual.type === 'heatmap' && aggResult.correlationData) {
+    rowsAsCsv.push(['Field 1', 'Field 2', 'Correlation (r)', 'Pair Count']);
+    for (const cell of aggResult.correlationData.cells) {
+      rowsAsCsv.push([
+        cell.rowField,
+        cell.colField,
+        cell.r ?? '',
+        cell.pairCount,
+      ]);
+    }
+  } else if (visual.type === 'heatmap' && aggResult.heatmapData) {
+    rowsAsCsv.push(['Row', 'Column', valueLabel, 'Row Count']);
+    const rowLabelByKey = new Map(
+      aggResult.heatmapData.rowItems.map((r) => [r.key, r.label])
+    );
+    const colLabelByKey = new Map(
+      aggResult.heatmapData.colItems.map((c) => [c.key, c.label])
+    );
+    for (const cell of aggResult.heatmapData.cells) {
+      rowsAsCsv.push([
+        rowLabelByKey.get(cell.rowKey) ?? cell.rowKey,
+        colLabelByKey.get(cell.colKey) ?? cell.colKey,
+        cell.value,
+        cell.count,
+      ]);
+    }
+  } else if (
+    visual.type === 'stacked_column' &&
+    aggResult.stackedData &&
+    aggResult.stackedSeriesKeys
+  ) {
+    const keys = aggResult.stackedSeriesKeys;
+    rowsAsCsv.push(['Category', ...keys]);
+    for (const row of aggResult.stackedData) {
+      rowsAsCsv.push([
+        String(row.label),
+        ...keys.map((k) => Number(row.values[k] ?? 0)),
+      ]);
+    }
+  } else if (visual.type === 'waterfall' && aggResult.waterfallData) {
+    rowsAsCsv.push(['Step', 'Delta', 'Running Total', 'Row Count']);
+    for (const d of aggResult.waterfallData) {
+      rowsAsCsv.push([d.label, d.delta, d.runningTotal, d.count]);
+    }
+  } else {
+    rowsAsCsv.push(['Category', valueLabel, 'Row Count']);
+    for (const d of aggResult.chartData) {
+      rowsAsCsv.push([d.label, d.value, d.filteredCount]);
+    }
+  }
+
+  return `\uFEFF${rowsAsCsv.map((r) => r.map((c) => escapeCsvCell(c)).join(',')).join('\r\n')}`;
+}
+
+export function exportVisualAggregatedCsv(params: {
+  visual: VisualConfig;
+  aggResult: VisualAggregationResult;
+  valueLabel: string;
+  secondaryValueLabel?: string;
+}): void {
+  const csvContent = buildVisualAggregatedCsv(params);
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  downloadBlob(blob, `${sanitizeFileSlug(params.visual.title || 'visual-data')}.csv`);
 }
 
 export async function exportCanvasPdf(

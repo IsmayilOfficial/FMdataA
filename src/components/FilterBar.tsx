@@ -1,4 +1,5 @@
 import {
+  Ban,
   Bookmark,
   Calendar,
   Check,
@@ -56,6 +57,7 @@ interface FilterBarProps {
   ) => void;
   onRemoveFilterValue: (filterId: string, value: string) => void;
   onToggleFilterGlobal: (filterId: string) => void;
+  onToggleFilterExclude?: (filterId: string) => void;
   onToggleAllGlobal: (isGlobal: boolean) => void;
   onToggleHighlightOnClick?: () => void;
   onClearAll: () => void;
@@ -77,6 +79,7 @@ export function FilterBar({
   onApplyNumericRangeFilter,
   onRemoveFilterValue,
   onToggleFilterGlobal,
+  onToggleFilterExclude,
   onToggleAllGlobal,
   onToggleHighlightOnClick,
   onClearAll,
@@ -256,6 +259,7 @@ export function FilterBar({
   const colMap = new Map(columns.map((c) => [c.name, c]));
 
   const chips = filters.flatMap((filter) => {
+    const isExcluded = Boolean(filter.exclude);
     if (filter.relativePreset) {
       const label = getRelativeDatePresetLabel(filter.relativePreset);
       const anchorSuffix = filter.anchorDate ? ` (as of ${filter.anchorDate})` : '';
@@ -267,6 +271,7 @@ export function FilterBar({
           rawValue: filter.values[0] ?? `__rel:${filter.relativePreset}`,
           displayLabel: `${label}${anchorSuffix}`,
           isGlobal: Boolean(filter.isGlobal),
+          isExcluded,
         },
       ];
     }
@@ -279,6 +284,7 @@ export function FilterBar({
           rawValue: '__daterange__',
           displayLabel: `${filter.dateRange.start || '…'} → ${filter.dateRange.end || '…'}`,
           isGlobal: Boolean(filter.isGlobal),
+          isExcluded,
         },
       ];
     }
@@ -291,6 +297,7 @@ export function FilterBar({
           rawValue: '__numrange__',
           displayLabel: `${filter.numericRange.min.toLocaleString()} – ${filter.numericRange.max.toLocaleString()}`,
           isGlobal: Boolean(filter.isGlobal),
+          isExcluded,
         },
       ];
     }
@@ -305,6 +312,7 @@ export function FilterBar({
         rawValue: val,
         displayLabel,
         isGlobal: Boolean(filter.isGlobal),
+        isExcluded,
       };
     });
   });
@@ -870,9 +878,11 @@ export function FilterBar({
               <span
                 key={chip.key}
                 className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium transition-colors ${
-                  chip.isGlobal
-                    ? 'border-indigo-300 bg-indigo-50 text-indigo-800 dark:border-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-200'
-                    : 'border-blue-200 bg-blue-50 text-blue-800 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-200'
+                  chip.isExcluded
+                    ? 'border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-700 dark:bg-rose-950/60 dark:text-rose-200'
+                    : chip.isGlobal
+                      ? 'border-indigo-300 bg-indigo-50 text-indigo-800 dark:border-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-200'
+                      : 'border-blue-200 bg-blue-50 text-blue-800 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-200'
                 }`}
               >
                 <button
@@ -885,22 +895,48 @@ export function FilterBar({
                       : 'Page filter — click to apply globally to all pages'
                   }
                   aria-label={`Toggle global scope for ${chip.field}: ${chip.displayLabel}`}
-                  className={`rounded p-0.5 transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 ${
+                  className={`inline-flex items-center gap-1 rounded px-1 py-0.5 transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 ${
                     chip.isGlobal
-                      ? 'text-indigo-600 hover:bg-indigo-100 dark:text-indigo-300 dark:hover:bg-indigo-900/60'
+                      ? 'bg-indigo-100/80 text-indigo-700 hover:bg-indigo-200/80 dark:bg-indigo-900/60 dark:text-indigo-200 dark:hover:bg-indigo-900'
                       : 'text-blue-400 hover:bg-blue-100 hover:text-blue-700 dark:text-blue-400/70 dark:hover:bg-blue-900/60 dark:hover:text-blue-200'
                   }`}
                 >
                   <Globe className="h-3 w-3 shrink-0" />
+                  {chip.isGlobal && (
+                    <span className="text-[10px] font-semibold">All pages</span>
+                  )}
                 </button>
+                {onToggleFilterExclude && (
+                  <button
+                    type="button"
+                    onClick={() => onToggleFilterExclude(chip.filterId)}
+                    aria-pressed={chip.isExcluded}
+                    title={
+                      chip.isExcluded
+                        ? 'Excluding matching rows (NOT) — click to switch to Include'
+                        : 'Including matching rows — click to switch to Exclude (NOT)'
+                    }
+                    aria-label={`Toggle include or exclude for ${chip.field}: ${chip.displayLabel}`}
+                    className={`inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[10px] font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 ${
+                      chip.isExcluded
+                        ? 'bg-rose-200/70 text-rose-800 hover:bg-rose-200 dark:bg-rose-900/70 dark:text-rose-100'
+                        : 'text-slate-400 hover:bg-black/5 hover:text-slate-700 dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    <Ban className="h-2.5 w-2.5 shrink-0" />
+                    {chip.isExcluded && <span>Exclude</span>}
+                  </button>
+                )}
                 <span
                   className={
-                    chip.isGlobal
-                      ? 'text-indigo-600 dark:text-indigo-300'
-                      : 'text-blue-600 dark:text-blue-400'
+                    chip.isExcluded
+                      ? 'text-rose-700 dark:text-rose-300'
+                      : chip.isGlobal
+                        ? 'text-indigo-600 dark:text-indigo-300'
+                        : 'text-blue-600 dark:text-blue-400'
                   }
                 >
-                  {chip.field}:
+                  {chip.field} {chip.isExcluded ? '≠' : ':'}
                 </span>
                 <span className="max-w-[180px] truncate">{chip.displayLabel}</span>
                 <button
@@ -922,7 +958,7 @@ export function FilterBar({
               onClick={() => onToggleAllGlobal(!allGlobal)}
               title={
                 allGlobal
-                  ? 'Active filters apply globally to all pages'
+                  ? 'Active filters apply globally to all pages — click to limit to current page'
                   : 'Apply active filters globally across all report pages'
               }
               className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${
@@ -932,7 +968,7 @@ export function FilterBar({
               }`}
             >
               <Globe className="h-3 w-3 shrink-0" />
-              <span>Global</span>
+              <span>{allGlobal ? 'All pages' : 'Global'}</span>
             </button>
 
             <button

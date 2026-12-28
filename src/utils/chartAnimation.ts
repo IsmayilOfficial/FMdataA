@@ -1,5 +1,11 @@
 import type { CSSProperties } from 'react';
-import type { ActiveFilter, AggregationType, DateGranularity, VisualDrillPath } from '../types/bi';
+import type {
+  ActiveFilter,
+  AggregationType,
+  DateGranularity,
+  ValueTransformMode,
+  VisualDrillPath,
+} from '../types/bi';
 
 export interface ChartMotionKeyParams {
   datasetKey: string;
@@ -11,6 +17,7 @@ export interface ChartMotionKeyParams {
   drillPath?: VisualDrillPath | string[];
   topNLimit?: number;
   groupOtherBucket?: boolean;
+  valueTransform?: ValueTransformMode;
 }
 
 /**
@@ -36,6 +43,8 @@ export function buildChartMotionKey(params: ChartMotionKeyParams): string {
       ? `${params.drillPath.year ?? ''}>${params.drillPath.quarter ?? ''}`
       : '';
   const topNSig = params.topNLimit ? `${params.topNLimit}:${params.groupOtherBucket ?? true}` : '';
+  const transformSig =
+    params.valueTransform && params.valueTransform !== 'none' ? params.valueTransform : '';
   return [
     params.datasetKey,
     filterSig,
@@ -45,6 +54,7 @@ export function buildChartMotionKey(params: ChartMotionKeyParams): string {
     params.granularity,
     drillSig,
     topNSig,
+    transformSig,
   ].join('::');
 }
 

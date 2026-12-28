@@ -16,6 +16,7 @@ import {
   ScatterPointDatum,
   SortMode,
   StackedSeriesDatum,
+  ValueTransformMode,
   VisualConfig,
   WaterfallDatum,
   isNumericColumnType,
@@ -230,6 +231,7 @@ export function filterRows(
       granularity: filter.granularity,
       dayFirst,
       valueSet: new Set(filter.values),
+      exclude: Boolean(filter.exclude),
       relativeBounds,
       numericBounds,
     };
@@ -241,35 +243,26 @@ export function filterRows(
     let matchesAll = true;
     for (let j = 0; j < prepared.length; j++) {
       const f = prepared[j];
+      let matched = false;
       if (f.relativeBounds) {
-        if (
-          !isDateValueWithinRange(
-            row[f.field],
-            f.relativeBounds.start,
-            f.relativeBounds.end,
-            f.dayFirst
-          )
-        ) {
-          matchesAll = false;
-          break;
-        }
-        continue;
-      }
-      if (f.numericBounds) {
+        matched = isDateValueWithinRange(
+          row[f.field],
+          f.relativeBounds.start,
+          f.relativeBounds.end,
+          f.dayFirst
+        );
+      } else if (f.numericBounds) {
         const parsedNum = parseNumericValue(row[f.field]);
-        if (
-          parsedNum === null ||
-          !Number.isFinite(parsedNum) ||
-          parsedNum < f.numericBounds.min - 1e-9 ||
-          parsedNum > f.numericBounds.max + 1e-9
-        ) {
-          matchesAll = false;
-          break;
-        }
-        continue;
+        matched =
+          parsedNum !== null &&
+          Number.isFinite(parsedNum) &&
+          parsedNum >= f.numericBounds.min - 1e-9 &&
+          parsedNum <= f.numericBounds.max + 1e-9;
+      } else {
+        const bucket = getCategoryBucket(row[f.field], f.colType, f.granularity, f.dayFirst);
+        matched = f.valueSet.has(bucket.key);
       }
-      const bucket = getCategoryBucket(row[f.field], f.colType, f.granularity, f.dayFirst);
-      if (!f.valueSet.has(bucket.key)) {
+      if (f.exclude ? matched : !matched) {
         matchesAll = false;
         break;
       }
@@ -279,6 +272,20 @@ export function filterRows(
     }
   }
   return out;
+}
+
+function computeMedian(values: number[]): number {
+  const n = values.length;
+  if (n === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(n / 2);
+  return n % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+function normalizeDistinctKey(val: CellValue): string | null {
+  if (val === null || val === undefined) return null;
+  const str = String(val).trim();
+  return str === '' ? null : str;
 }
 
 export function computeKpiValue(
@@ -300,10 +307,25 @@ export function computeKpiValue(
     return { value: nonBlank, count: nonBlank };
   }
 
+  if (aggregation === 'distinct_count') {
+    if (!valueField) return { value: rows.length, count: rows.length };
+    const seen = new Set<string>();
+    let nonBlank = 0;
+    for (let i = 0; i < rows.length; i++) {
+      const key = normalizeDistinctKey(rows[i][valueField]);
+      if (key !== null) {
+        nonBlank++;
+        seen.add(key);
+      }
+    }
+    return { value: seen.size, count: nonBlank };
+  }
+
   let sum = 0;
   let count = 0;
   let min = Infinity;
   let max = -Infinity;
+  const numericValues: number[] | null = aggregation === 'median' ? [] : null;
 
   for (let i = 0; i < rows.length; i++) {
     const n = parseNumericValue(rows[i][valueField]);
@@ -312,6 +334,7 @@ export function computeKpiValue(
       count++;
       if (n < min) min = n;
       if (n > max) max = n;
+      if (numericValues) numericValues.push(n);
     }
   }
 
@@ -322,6 +345,8 @@ export function computeKpiValue(
       return { value: sum, count };
     case 'average':
       return { value: sum / count, count };
+    case 'median':
+      return { value: computeMedian(numericValues ?? []), count };
     case 'min':
       return { value: min, count };
     case 'max':
@@ -354,8 +379,13 @@ export function aggregateData(
     max: number;
     rowCount: number;
     nonBlankCount: number;
+    numericValues?: number[];
+    distinctSet?: Set<string>;
   }
 
+  const isDistinctAgg = aggregation === 'distinct_count';
+  const isMedianAgg = aggregation === 'median';
+  const isCountLikeAgg = aggregation === 'count' || isDistinctAgg;
   const map = new Map<string, BucketAccumulator>();
 
   for (let i = 0; i < rows.length; i++) {
@@ -373,6 +403,8 @@ export function aggregateData(
         max: -Infinity,
         rowCount: 0,
         nonBlankCount: 0,
+        numericValues: isMedianAgg ? [] : undefined,
+        distinctSet: isDistinctAgg ? new Set<string>() : undefined,
       };
       map.set(bucket.key, acc);
     }
@@ -381,14 +413,18 @@ export function aggregateData(
     const rawVal = valueField ? row[valueField] : null;
     if (rawVal !== null && rawVal !== undefined && String(rawVal).trim() !== '') {
       acc.nonBlankCount++;
+      if (isDistinctAgg && acc.distinctSet) {
+        acc.distinctSet.add(String(rawVal).trim());
+      }
     }
-    if (aggregation !== 'count' && valueField) {
+    if (!isCountLikeAgg && valueField) {
       const n = parseNumericValue(rawVal);
       if (n !== null) {
         acc.sum += n;
         acc.numCount++;
         if (n < acc.min) acc.min = n;
         if (n > acc.max) acc.max = n;
+        if (acc.numericValues) acc.numericValues.push(n);
       }
     }
   }
@@ -398,9 +434,12 @@ export function aggregateData(
     let value = 0;
     if (aggregation === 'count') {
       value = valueField ? acc.nonBlankCount : acc.rowCount;
+    } else if (isDistinctAgg) {
+      value = valueField ? (acc.distinctSet?.size ?? 0) : acc.rowCount;
     } else if (acc.numCount > 0) {
       if (aggregation === 'sum') value = acc.sum;
       else if (aggregation === 'average') value = acc.sum / acc.numCount;
+      else if (aggregation === 'median') value = computeMedian(acc.numericValues ?? []);
       else if (aggregation === 'min') value = acc.min;
       else if (aggregation === 'max') value = acc.max;
     }
@@ -437,6 +476,8 @@ interface HeatmapAccumulator {
   max: number;
   rowCount: number;
   nonBlankCount: number;
+  numericValues?: number[];
+  distinctSet?: Set<string>;
 }
 
 function finalizeAccumulatorValue(
@@ -448,12 +489,17 @@ function finalizeAccumulatorValue(
   if (aggregation === 'count') {
     return valueField ? acc.nonBlankCount : acc.rowCount;
   }
+  if (aggregation === 'distinct_count') {
+    return valueField ? (acc.distinctSet?.size ?? 0) : acc.rowCount;
+  }
   if (acc.numCount === 0) return 0;
   switch (aggregation) {
     case 'sum':
       return acc.sum;
     case 'average':
       return acc.sum / acc.numCount;
+    case 'median':
+      return computeMedian(acc.numericValues ?? []);
     case 'min':
       return acc.min;
     case 'max':
@@ -513,6 +559,8 @@ export function aggregateHeatmapData(
           max: -Infinity,
           rowCount: 0,
           nonBlankCount: 0,
+          numericValues: aggregation === 'median' ? [] : undefined,
+          distinctSet: aggregation === 'distinct_count' ? new Set<string>() : undefined,
         };
         cellMap.set(cellKey, acc);
       }
@@ -521,22 +569,26 @@ export function aggregateHeatmapData(
       const rawVal = valueField ? row[valueField] : null;
       if (rawVal !== null && rawVal !== undefined && String(rawVal).trim() !== '') {
         acc.nonBlankCount++;
+        if (aggregation === 'distinct_count' && acc.distinctSet) {
+          acc.distinctSet.add(String(rawVal).trim());
+        }
       }
 
+      const isCountLike = aggregation === 'count' || aggregation === 'distinct_count';
       let numericVal: number | null = null;
-      if (aggregation !== 'count' && valueField) {
+      if (!isCountLike && valueField) {
         numericVal = parseNumericValue(rawVal);
         if (numericVal !== null) {
           acc.sum += numericVal;
           acc.numCount++;
           if (numericVal < acc.min) acc.min = numericVal;
           if (numericVal > acc.max) acc.max = numericVal;
+          if (acc.numericValues) acc.numericValues.push(numericVal);
         }
       }
 
       if (buildAxes) {
-        const contribution =
-          aggregation === 'count' ? 1 : numericVal !== null ? Math.abs(numericVal) : 0;
+        const contribution = isCountLike ? 1 : numericVal !== null ? Math.abs(numericVal) : 0;
         const rAxis = rowAxisMap.get(rBucket.key);
         if (rAxis) {
           rAxis.total += contribution;
@@ -1009,7 +1061,9 @@ function aggregateStackedColumns(
     else catEntry.seriesMap.set(sBucket.key, [r]);
 
     const valContrib =
-      aggregation === 'count' ? 1 : Math.abs(parseNumericValue(r[valueField]) ?? 0);
+      aggregation === 'count' || aggregation === 'distinct_count'
+        ? 1
+        : Math.abs(parseNumericValue(r[valueField]) ?? 0);
     seriesTotals.set(sBucket.key, (seriesTotals.get(sBucket.key) ?? 0) + valContrib);
   }
 
@@ -1557,7 +1611,7 @@ export function computeVisualAggregation(
     const filtBarMap = new Map(filtBar.map((d) => [d.key, d]));
     const filtLineMap = new Map(filtLine.map((d) => [d.key, d.value]));
 
-    const comboData: ComboDatum[] = baseBar.map((b) => {
+    const rawComboData: ComboDatum[] = baseBar.map((b) => {
       const fBar = filtBarMap.get(b.key);
       const filteredCount = fBar?.count ?? 0;
       const matchesOwn = !hasOwnSelection || selectedKeys.has(b.key);
@@ -1573,6 +1627,44 @@ export function computeVisualAggregation(
         isHighlighted: (!hasCrossHighlight || filteredCount > 0) && matchesOwn,
       };
     });
+
+    const comboTransform = visual.valueTransform ?? 'none';
+    const comboData: ComboDatum[] =
+      comboTransform === 'percent_of_total' && rawComboData.length > 0
+        ? (() => {
+            const totalBar = rawComboData.reduce((s, d) => s + d.baselineBarValue, 0);
+            const totalLine = rawComboData.reduce((s, d) => s + d.baselineLineValue, 0);
+            return rawComboData.map((d) => ({
+              ...d,
+              barValue: Math.abs(totalBar) > 1e-12 ? (d.barValue / totalBar) * 100 : 0,
+              baselineBarValue:
+                Math.abs(totalBar) > 1e-12 ? (d.baselineBarValue / totalBar) * 100 : 0,
+              lineValue: Math.abs(totalLine) > 1e-12 ? (d.lineValue / totalLine) * 100 : 0,
+              baselineLineValue:
+                Math.abs(totalLine) > 1e-12 ? (d.baselineLineValue / totalLine) * 100 : 0,
+            }));
+          })()
+        : comboTransform === 'running_total' && rawComboData.length > 0
+          ? (() => {
+              let runBar = 0;
+              let runBaseBar = 0;
+              let runLine = 0;
+              let runBaseLine = 0;
+              return rawComboData.map((d) => {
+                runBar += d.barValue;
+                runBaseBar += d.baselineBarValue;
+                runLine += d.lineValue;
+                runBaseLine += d.baselineLineValue;
+                return {
+                  ...d,
+                  barValue: runBar,
+                  baselineBarValue: runBaseBar,
+                  lineValue: runLine,
+                  baselineLineValue: runBaseLine,
+                };
+              });
+            })()
+          : rawComboData;
 
     return {
       baselineRowCount: baselineRows.length,
@@ -1773,15 +1865,40 @@ export function computeVisualAggregation(
     visual.type === 'funnel' ||
     visual.type === 'table';
 
-  const finalChartData =
+  const supportsValueTransform =
+    visual.type === 'bar' ||
+    visual.type === 'column' ||
+    visual.type === 'line' ||
+    visual.type === 'pie' ||
+    visual.type === 'treemap' ||
+    visual.type === 'funnel' ||
+    visual.type === 'table';
+
+  const activeTransform: ValueTransformMode = supportsValueTransform
+    ? (visual.valueTransform ?? 'none')
+    : 'none';
+
+  // Apply % of total before Top N so "Other" sums the remaining share to 100%
+  const preTopNData =
+    activeTransform === 'percent_of_total'
+      ? applyValueTransform(chartData, 'percent_of_total')
+      : chartData;
+
+  const afterTopNData =
     supportsTopN && visual.topNLimit && visual.topNLimit > 0
       ? applyTopNLimit(
-          chartData,
+          preTopNData,
           visual.topNLimit,
           visual.groupOtherBucket ?? true,
-          visual.aggregation
+          activeTransform === 'percent_of_total' ? 'sum' : visual.aggregation
         )
-      : chartData;
+      : preTopNData;
+
+  // Apply running total after Top N so the cumulative curve matches visible items
+  const finalChartData =
+    activeTransform === 'running_total'
+      ? applyValueTransform(afterTopNData, 'running_total')
+      : afterTopNData;
 
   return {
     baselineRowCount: baselineRows.length,
@@ -1793,6 +1910,51 @@ export function computeVisualAggregation(
     effectiveCategoryField,
     effectiveValueField,
   };
+}
+
+export function applyValueTransform(
+  data: CrossHighlightedDatum[],
+  transform: ValueTransformMode
+): CrossHighlightedDatum[] {
+  if (!transform || transform === 'none' || data.length === 0) {
+    return data;
+  }
+
+  if (transform === 'percent_of_total') {
+    const denom = data.reduce((sum, item) => sum + item.baselineValue, 0);
+    if (!Number.isFinite(denom) || Math.abs(denom) <= 1e-12) {
+      return data.map((item) => ({
+        ...item,
+        value: 0,
+        baselineValue: 0,
+        remainderValue: 0,
+      }));
+    }
+    return data.map((item) => ({
+      ...item,
+      value: (item.value / denom) * 100,
+      baselineValue: (item.baselineValue / denom) * 100,
+      remainderValue: item.remainderValue > 0 ? (item.remainderValue / denom) * 100 : 0,
+    }));
+  }
+
+  if (transform === 'running_total') {
+    const hasRemainder = data.some((item) => item.remainderValue > 0);
+    let cumValue = 0;
+    let cumBaseline = 0;
+    return data.map((item) => {
+      cumValue += item.value;
+      cumBaseline += item.baselineValue;
+      return {
+        ...item,
+        value: cumValue,
+        baselineValue: cumBaseline,
+        remainderValue: hasRemainder ? Math.max(0, cumBaseline - cumValue) : 0,
+      };
+    });
+  }
+
+  return data;
 }
 
 export function applyTopNLimit(
@@ -1847,6 +2009,19 @@ export function applyTopNLimit(
     }
     value = filteredCount > 0 ? weightedSum / filteredCount : 0;
     baselineValue = baselineCount > 0 ? baseWeightedSum / baselineCount : 0;
+  } else if (aggregation === 'median') {
+    const vals: number[] = [];
+    const baseVals: number[] = [];
+    for (const item of rest) {
+      if (item.filteredCount > 0) vals.push(item.value);
+      if (item.baselineCount > 0) baseVals.push(item.baselineValue);
+      count += item.count;
+      baselineCount += item.baselineCount;
+      filteredCount += item.filteredCount;
+      if (item.isHighlighted) isHighlighted = true;
+    }
+    value = computeMedian(vals);
+    baselineValue = computeMedian(baseVals);
   } else if (aggregation === 'min') {
     let minVal = Infinity;
     let minBase = Infinity;
@@ -1944,7 +2119,7 @@ export function formatMetricValue(
     });
   } else {
     const isInteger = Math.abs(absVal - Math.round(absVal)) < 1e-6;
-    if (aggregation === 'average' && !isInteger) {
+    if ((aggregation === 'average' || aggregation === 'median') && !isInteger) {
       numberStr = absVal.toLocaleString(undefined, {
         minimumFractionDigits: 1,
         maximumFractionDigits: 2,

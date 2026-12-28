@@ -32,7 +32,9 @@ export const ALLOWED_VISUAL_TYPES: readonly VisualType[] = [
 export const ALLOWED_AGGREGATIONS: readonly AggregationType[] = [
   'sum',
   'average',
+  'median',
   'count',
+  'distinct_count',
   'min',
   'max',
 ];
@@ -506,7 +508,12 @@ export function validateAndResolveAskDataResponse(
 
   let valueField = resolveFieldCaseInsensitive(vis.valueField, valueWhitelists);
   if (!valueField) {
-    if (aggregation === 'count' || type === 'slicer' || isCorrelationHeatmap) {
+    if (
+      aggregation === 'count' ||
+      aggregation === 'distinct_count' ||
+      type === 'slicer' ||
+      isCorrelationHeatmap
+    ) {
       valueField = numericNames[0] ?? columnNames[0];
     } else {
       return {

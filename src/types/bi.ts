@@ -44,7 +44,14 @@ export type VisualType =
   | 'table'
   | 'slicer';
 
-export type AggregationType = 'sum' | 'average' | 'count' | 'min' | 'max';
+export type AggregationType =
+  | 'sum'
+  | 'average'
+  | 'median'
+  | 'count'
+  | 'distinct_count'
+  | 'min'
+  | 'max';
 
 export type DateGranularity = 'full' | 'year' | 'quarter' | 'month';
 
@@ -54,15 +61,28 @@ export type YAxisNumberFormat = 'none' | 'currency' | 'percentage' | 'compact';
 
 export type TrendLineType = 'linear' | 'exponential' | 'polynomial';
 
+export type ValueTransformMode = 'none' | 'percent_of_total' | 'running_total';
+
+export type StackedDisplayMode = 'stacked' | 'percent' | 'grouped';
+
+export type SlicerDisplayMode = 'list' | 'chips' | 'dropdown';
+
 export interface VisualDrillPath {
   year?: string;
   quarter?: string;
+}
+
+export interface KpiThresholdsConfig {
+  goodAbove?: number;
+  warnAbove?: number;
+  invertDirection?: boolean;
 }
 
 export interface VisualConfig {
   id: string;
   type: VisualType;
   title: string;
+  subtitle?: string;
   categoryField: string;
   secondaryCategoryField?: string;
   valueField: string;
@@ -96,6 +116,10 @@ export interface VisualConfig {
   enableDrillDown?: boolean;
   drillPath?: VisualDrillPath;
   tableConditionalFormatting?: boolean;
+  showTableTotals?: boolean;
+  showAreaFill?: boolean;
+  stackedDisplayMode?: StackedDisplayMode;
+  slicerDisplayMode?: SlicerDisplayMode;
   showXAxis?: boolean;
   showYAxis?: boolean;
   yAxisFormat?: YAxisNumberFormat;
@@ -104,9 +128,19 @@ export interface VisualConfig {
   showDots?: boolean;
   showTooltip?: boolean;
   showDataLabels?: boolean;
+  showParetoLine?: boolean;
+  showPiePercentLabels?: boolean;
+  showScatterQuadrants?: boolean;
+  showFunnelConversion?: boolean;
   showKpiPeriodComparison?: boolean;
+  kpiThresholds?: KpiThresholdsConfig;
+  numberFormatOverride?: ColumnNumberFormat;
+  targetLineValue?: number;
+  targetLineLabel?: string;
+  movingAverageWindow?: number;
   topNLimit?: number;
   groupOtherBucket?: boolean;
+  valueTransform?: ValueTransformMode;
   note?: string;
   noteCollapsed?: boolean;
   seasonalityDetection?: boolean;
@@ -218,6 +252,7 @@ export interface ActiveFilter {
   field: string;
   granularity: DateGranularity;
   values: string[];
+  exclude?: boolean;
   relativePreset?: RelativeDatePreset;
   anchorDate?: string; // YYYY-MM-DD
   numericRange?: { min: number; max: number };
@@ -336,6 +371,7 @@ export interface ReportPage {
   cleaningSteps?: CleaningStep[];
   calculatedColumns?: CalculatedColumnDef[];
   measures?: MeasureDef[];
+  speakerNotes?: string;
 }
 
 export interface ColumnNumberFormat {
@@ -413,6 +449,8 @@ export interface AnalystHistoryTurn {
 export interface ReportDocument {
   version: number;
   datasetName: string;
+  reportTitle?: string;
+  reportSubtitle?: string;
   columns: ColumnSchema[];
   rows: DataRow[];
   rawColumns?: ColumnSchema[];
