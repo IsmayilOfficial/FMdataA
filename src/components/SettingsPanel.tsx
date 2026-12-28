@@ -24,9 +24,12 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AggregationType,
+  BarCornerStyle,
   ColumnNumberFormat,
   ColumnSchema,
   DateGranularity,
+  LineCurveType,
+  LineStrokeWeight,
   MeasureDef,
   SlicerDisplayMode,
   SortMode,
@@ -686,6 +689,8 @@ export function SettingsPanel({
       dateGranularity: defaultDateGranularity,
       colorPalette: defaultColorPalette,
       donut: type === 'pie',
+      showDonutCenterTotal: false,
+      showPieLegend: true,
       showTrendLine: false,
       trendLineType: 'linear',
       trendLineColor: undefined,
@@ -704,13 +709,26 @@ export function SettingsPanel({
       anomalyThreshold: undefined,
       autoDetectOutliers: false,
       heatmapMode: type === 'heatmap' ? 'matrix' : undefined,
+      showHeatmapLabels: true,
       gaugeTarget: undefined,
+      gaugeMin: undefined,
+      gaugeMax: undefined,
       enableDrillDown: false,
       drillPath: undefined,
       tableConditionalFormatting: false,
       showTableTotals: true,
+      showTableSearch: true,
+      showTableRank: false,
+      showTableShare: true,
+      showTableDataBars: false,
+      showTreemapPercent: false,
       showAreaFill: false,
+      useGradientFill: false,
+      lineCurveType: undefined,
+      lineStrokeWidth: 'medium',
+      barCornerStyle: 'rounded',
       stackedDisplayMode: 'stacked',
+      showStackedTotals: false,
       slicerDisplayMode: 'list',
       showXAxis: true,
       showYAxis: true,
@@ -722,14 +740,20 @@ export function SettingsPanel({
       showDataLabels: false,
       showParetoLine: false,
       showPiePercentLabels: false,
+      hideZeroValues: false,
+      showWaterfallTotal: true,
       showScatterQuadrants: false,
+      showScatterLabels: false,
       showFunnelConversion: false,
       subtitle: undefined,
       showKpiPeriodComparison: true,
+      showKpiSparkline: true,
       kpiThresholds: undefined,
       numberFormatOverride: undefined,
       targetLineValue: undefined,
       targetLineLabel: undefined,
+      showAverageLine: false,
+      showMedianLine: false,
       movingAverageWindow: undefined,
       seasonalityDetection: false,
       sortMode: defaultSortMode,
@@ -742,6 +766,7 @@ export function SettingsPanel({
       colStart: undefined,
       height: layout.height,
       backgroundOpacity: 100,
+      showCardAccent: false,
       highlightOnClick: undefined,
     });
   };
@@ -899,6 +924,40 @@ export function SettingsPanel({
                 Correlation Matrix
               </button>
             </div>
+            {!isCorrelationHeatmap && (
+              <div className="mt-2 flex items-center justify-between rounded-md border border-slate-200 px-3 py-2 dark:border-slate-700">
+                <label
+                  htmlFor="vis-heatmap-labels"
+                  className="cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-300"
+                >
+                  Show cell value labels
+                </label>
+                <button
+                  id="vis-heatmap-labels"
+                  type="button"
+                  role="switch"
+                  aria-checked={selectedVisual.showHeatmapLabels ?? true}
+                  aria-label="Show cell value labels"
+                  onClick={() =>
+                    onUpdateVisual(selectedVisual.id, {
+                      showHeatmapLabels: !(selectedVisual.showHeatmapLabels ?? true),
+                    })
+                  }
+                  className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${
+                    (selectedVisual.showHeatmapLabels ?? true)
+                      ? 'bg-blue-600 dark:bg-blue-500'
+                      : 'bg-slate-300 dark:bg-slate-600'
+                  }`}
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
+                      (selectedVisual.showHeatmapLabels ?? true) ? 'translate-x-4' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+            )}
           </div>
         )}
 
@@ -997,6 +1056,42 @@ export function SettingsPanel({
                 </option>
               ))}
             </select>
+          </div>
+        )}
+
+        {/* KPI Sparkline Visibility Toggle */}
+        {selectedVisual.type === 'kpi' && (
+          <div className="flex items-center justify-between rounded-md border border-slate-200 px-3 py-2 dark:border-slate-700">
+            <label
+              htmlFor="vis-kpi-show-sparkline"
+              className="cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-300"
+            >
+              Show trend sparkline
+            </label>
+            <button
+              id="vis-kpi-show-sparkline"
+              type="button"
+              role="switch"
+              aria-checked={selectedVisual.showKpiSparkline ?? true}
+              aria-label="Show trend sparkline"
+              onClick={() =>
+                onUpdateVisual(selectedVisual.id, {
+                  showKpiSparkline: !(selectedVisual.showKpiSparkline ?? true),
+                })
+              }
+              className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${
+                (selectedVisual.showKpiSparkline ?? true)
+                  ? 'bg-blue-600 dark:bg-blue-500'
+                  : 'bg-slate-300 dark:bg-slate-600'
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
+                  (selectedVisual.showKpiSparkline ?? true) ? 'translate-x-4' : 'translate-x-0'
+                }`}
+              />
+            </button>
           </div>
         )}
 
@@ -1372,6 +1467,260 @@ export function SettingsPanel({
           </div>
         )}
 
+        {/* Average Reference Line Toggle */}
+        {(selectedVisual.type === 'column' ||
+          selectedVisual.type === 'bar' ||
+          selectedVisual.type === 'line') && (
+          <div className="flex items-center justify-between rounded-md border border-slate-200 px-3 py-2 dark:border-slate-700">
+            <label
+              htmlFor="vis-show-average-line"
+              className="cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-300"
+            >
+              Average reference line
+            </label>
+            <button
+              id="vis-show-average-line"
+              type="button"
+              role="switch"
+              aria-checked={Boolean(selectedVisual.showAverageLine)}
+              aria-label="Average reference line"
+              onClick={() =>
+                onUpdateVisual(selectedVisual.id, {
+                  showAverageLine: !selectedVisual.showAverageLine,
+                })
+              }
+              className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${
+                selectedVisual.showAverageLine
+                  ? 'bg-blue-600 dark:bg-blue-500'
+                  : 'bg-slate-300 dark:bg-slate-600'
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
+                  selectedVisual.showAverageLine ? 'translate-x-4' : 'translate-x-0'
+                }`}
+              />
+            </button>
+          </div>
+        )}
+
+        {/* Median Reference Line Toggle */}
+        {(selectedVisual.type === 'column' ||
+          selectedVisual.type === 'bar' ||
+          selectedVisual.type === 'line') && (
+          <div className="flex items-center justify-between rounded-md border border-slate-200 px-3 py-2 dark:border-slate-700">
+            <label
+              htmlFor="vis-show-median-line"
+              className="cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-300"
+            >
+              Median reference line
+            </label>
+            <button
+              id="vis-show-median-line"
+              type="button"
+              role="switch"
+              aria-checked={Boolean(selectedVisual.showMedianLine)}
+              aria-label="Median reference line"
+              onClick={() =>
+                onUpdateVisual(selectedVisual.id, {
+                  showMedianLine: !selectedVisual.showMedianLine,
+                })
+              }
+              className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${
+                selectedVisual.showMedianLine
+                  ? 'bg-blue-600 dark:bg-blue-500'
+                  : 'bg-slate-300 dark:bg-slate-600'
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
+                  selectedVisual.showMedianLine ? 'translate-x-4' : 'translate-x-0'
+                }`}
+              />
+            </button>
+          </div>
+        )}
+
+        {/* Line Curve Style Selector (Line & Combo) */}
+        {(selectedVisual.type === 'line' || selectedVisual.type === 'combo') && (
+          <div className="space-y-1.5">
+            <span className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+              Line curve style
+            </span>
+            <div
+              className="grid grid-cols-3 gap-1 rounded-lg border border-slate-200 bg-slate-50 p-1 dark:border-slate-700 dark:bg-slate-800/60"
+              role="radiogroup"
+              aria-label="Line curve style"
+            >
+              {(
+                [
+                  { id: 'monotone', label: 'Smooth' },
+                  { id: 'linear', label: 'Straight' },
+                  { id: 'stepAfter', label: 'Step' },
+                ] as Array<{ id: LineCurveType; label: string }>
+              ).map((opt) => {
+                const effectiveCurve: LineCurveType =
+                  selectedVisual.lineCurveType ??
+                  (selectedVisual.type === 'combo' || selectedVisual.showTrendLine
+                    ? 'monotone'
+                    : 'linear');
+                const isActive = effectiveCurve === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={isActive}
+                    onClick={() =>
+                      onUpdateVisual(selectedVisual.id, {
+                        lineCurveType: opt.id,
+                      })
+                    }
+                    className={`rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
+                      isActive
+                        ? 'bg-white text-blue-700 shadow-xs dark:bg-slate-700 dark:text-blue-200'
+                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+            <span className="mt-2 block text-xs font-medium text-slate-700 dark:text-slate-300">
+              Line thickness
+            </span>
+            <div
+              className="grid grid-cols-3 gap-1 rounded-lg border border-slate-200 bg-slate-50 p-1 dark:border-slate-700 dark:bg-slate-800/60"
+              role="radiogroup"
+              aria-label="Line thickness"
+            >
+              {(
+                [
+                  { id: 'thin', label: 'Thin' },
+                  { id: 'medium', label: 'Medium' },
+                  { id: 'bold', label: 'Bold' },
+                ] as Array<{ id: LineStrokeWeight; label: string }>
+              ).map((opt) => {
+                const effectiveWeight: LineStrokeWeight =
+                  selectedVisual.lineStrokeWidth ?? 'medium';
+                const isActive = effectiveWeight === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={isActive}
+                    onClick={() =>
+                      onUpdateVisual(selectedVisual.id, {
+                        lineStrokeWidth: opt.id,
+                      })
+                    }
+                    className={`rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
+                      isActive
+                        ? 'bg-white text-blue-700 shadow-xs dark:bg-slate-700 dark:text-blue-200'
+                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Bar Corner Style Selector */}
+        {(selectedVisual.type === 'column' ||
+          selectedVisual.type === 'bar' ||
+          selectedVisual.type === 'stacked_column' ||
+          selectedVisual.type === 'combo' ||
+          selectedVisual.type === 'waterfall') && (
+          <div className="space-y-1.5">
+            <span className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+              Bar corner style
+            </span>
+            <div
+              className="grid grid-cols-2 gap-1 rounded-lg border border-slate-200 bg-slate-50 p-1 dark:border-slate-700 dark:bg-slate-800/60"
+              role="radiogroup"
+              aria-label="Bar corner style"
+            >
+              {(
+                [
+                  { id: 'rounded', label: 'Rounded' },
+                  { id: 'square', label: 'Square' },
+                ] as Array<{ id: BarCornerStyle; label: string }>
+              ).map((opt) => {
+                const effectiveStyle: BarCornerStyle =
+                  selectedVisual.barCornerStyle ?? 'rounded';
+                const isActive = effectiveStyle === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={isActive}
+                    onClick={() =>
+                      onUpdateVisual(selectedVisual.id, {
+                        barCornerStyle: opt.id,
+                      })
+                    }
+                    className={`rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
+                      isActive
+                        ? 'bg-white text-blue-700 shadow-xs dark:bg-slate-700 dark:text-blue-200'
+                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Smooth Gradient Fill Toggle (Area & Column/Bar Charts) */}
+        {(selectedVisual.type === 'column' ||
+          selectedVisual.type === 'bar' ||
+          selectedVisual.type === 'stacked_column' ||
+          selectedVisual.type === 'combo' ||
+          selectedVisual.type === 'line') && (
+          <div className="flex items-center justify-between rounded-md border border-slate-200 px-3 py-2 dark:border-slate-700">
+            <label
+              htmlFor="vis-use-gradient-fill"
+              className="cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-300"
+            >
+              Smooth gradient fill
+            </label>
+            <button
+              id="vis-use-gradient-fill"
+              type="button"
+              role="switch"
+              aria-checked={Boolean(selectedVisual.useGradientFill)}
+              aria-label="Smooth gradient fill"
+              onClick={() =>
+                onUpdateVisual(selectedVisual.id, {
+                  useGradientFill: !selectedVisual.useGradientFill,
+                })
+              }
+              className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${
+                selectedVisual.useGradientFill
+                  ? 'bg-blue-600 dark:bg-blue-500'
+                  : 'bg-slate-300 dark:bg-slate-600'
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
+                  selectedVisual.useGradientFill ? 'translate-x-4' : 'translate-x-0'
+                }`}
+              />
+            </button>
+          </div>
+        )}
+
         {/* Column Chart Pareto Toggle */}
         {selectedVisual.type === 'column' && (
           <div className="flex items-center justify-between rounded-md border border-slate-200 px-3 py-2 dark:border-slate-700">
@@ -1412,39 +1761,73 @@ export function SettingsPanel({
           </div>
         )}
 
-        {/* Scatter Plot Quadrant Lines Toggle */}
+        {/* Scatter Plot Options */}
         {selectedVisual.type === 'scatter' && (
-          <div className="flex items-center justify-between rounded-md border border-slate-200 px-3 py-2 dark:border-slate-700">
-            <label
-              htmlFor="vis-scatter-quadrants"
-              className="cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-300"
-            >
-              Average quadrant lines
-            </label>
-            <button
-              id="vis-scatter-quadrants"
-              type="button"
-              role="switch"
-              aria-checked={Boolean(selectedVisual.showScatterQuadrants)}
-              aria-label="Average quadrant lines"
-              onClick={() =>
-                onUpdateVisual(selectedVisual.id, {
-                  showScatterQuadrants: !selectedVisual.showScatterQuadrants,
-                })
-              }
-              className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${
-                selectedVisual.showScatterQuadrants
-                  ? 'bg-blue-600 dark:bg-blue-500'
-                  : 'bg-slate-300 dark:bg-slate-600'
-              }`}
-            >
-              <span
-                aria-hidden="true"
-                className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
-                  selectedVisual.showScatterQuadrants ? 'translate-x-4' : 'translate-x-0'
+          <div className="space-y-2">
+            <div className="flex items-center justify-between rounded-md border border-slate-200 px-3 py-2 dark:border-slate-700">
+              <label
+                htmlFor="vis-scatter-quadrants"
+                className="cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-300"
+              >
+                Average quadrant lines
+              </label>
+              <button
+                id="vis-scatter-quadrants"
+                type="button"
+                role="switch"
+                aria-checked={Boolean(selectedVisual.showScatterQuadrants)}
+                aria-label="Average quadrant lines"
+                onClick={() =>
+                  onUpdateVisual(selectedVisual.id, {
+                    showScatterQuadrants: !selectedVisual.showScatterQuadrants,
+                  })
+                }
+                className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${
+                  selectedVisual.showScatterQuadrants
+                    ? 'bg-blue-600 dark:bg-blue-500'
+                    : 'bg-slate-300 dark:bg-slate-600'
                 }`}
-              />
-            </button>
+              >
+                <span
+                  aria-hidden="true"
+                  className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
+                    selectedVisual.showScatterQuadrants ? 'translate-x-4' : 'translate-x-0'
+                  }`}
+                />
+              </button>
+            </div>
+            <div className="flex items-center justify-between rounded-md border border-slate-200 px-3 py-2 dark:border-slate-700">
+              <label
+                htmlFor="vis-scatter-labels"
+                className="cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-300"
+              >
+                Show point labels
+              </label>
+              <button
+                id="vis-scatter-labels"
+                type="button"
+                role="switch"
+                aria-checked={Boolean(selectedVisual.showScatterLabels)}
+                aria-label="Show point labels"
+                onClick={() =>
+                  onUpdateVisual(selectedVisual.id, {
+                    showScatterLabels: !selectedVisual.showScatterLabels,
+                  })
+                }
+                className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${
+                  selectedVisual.showScatterLabels
+                    ? 'bg-blue-600 dark:bg-blue-500'
+                    : 'bg-slate-300 dark:bg-slate-600'
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
+                    selectedVisual.showScatterLabels ? 'translate-x-4' : 'translate-x-0'
+                  }`}
+                />
+              </button>
+            </div>
           </div>
         )}
 
@@ -1484,6 +1867,42 @@ export function SettingsPanel({
           </div>
         )}
 
+        {/* Treemap Share % Toggle */}
+        {selectedVisual.type === 'treemap' && (
+          <div className="flex items-center justify-between rounded-md border border-slate-200 px-3 py-2 dark:border-slate-700">
+            <label
+              htmlFor="vis-treemap-percent"
+              className="cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-300"
+            >
+              Share % labels on tiles
+            </label>
+            <button
+              id="vis-treemap-percent"
+              type="button"
+              role="switch"
+              aria-checked={Boolean(selectedVisual.showTreemapPercent)}
+              aria-label="Share % labels on tiles"
+              onClick={() =>
+                onUpdateVisual(selectedVisual.id, {
+                  showTreemapPercent: !selectedVisual.showTreemapPercent,
+                })
+              }
+              className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${
+                selectedVisual.showTreemapPercent
+                  ? 'bg-blue-600 dark:bg-blue-500'
+                  : 'bg-slate-300 dark:bg-slate-600'
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
+                  selectedVisual.showTreemapPercent ? 'translate-x-4' : 'translate-x-0'
+                }`}
+              />
+            </button>
+          </div>
+        )}
+
         {/* Donut & Slice Percent Label Toggles */}
         {selectedVisual.type === 'pie' && (
           <div className="space-y-2">
@@ -1496,6 +1915,19 @@ export function SettingsPanel({
                 className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
               />
             </label>
+            {selectedVisual.donut && (
+              <label className="flex cursor-pointer items-center justify-between rounded-md border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 dark:border-slate-700 dark:text-slate-300">
+                <span>Center total label</span>
+                <input
+                  type="checkbox"
+                  checked={Boolean(selectedVisual.showDonutCenterTotal)}
+                  onChange={(e) =>
+                    onUpdateVisual(selectedVisual.id, { showDonutCenterTotal: e.target.checked })
+                  }
+                  className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                />
+              </label>
+            )}
             <label className="flex cursor-pointer items-center justify-between rounded-md border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 dark:border-slate-700 dark:text-slate-300">
               <span>Slice percent labels</span>
               <input
@@ -1507,38 +1939,185 @@ export function SettingsPanel({
                 className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
               />
             </label>
+            <label className="flex cursor-pointer items-center justify-between rounded-md border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 dark:border-slate-700 dark:text-slate-300">
+              <span>Show side legend</span>
+              <input
+                type="checkbox"
+                checked={selectedVisual.showPieLegend ?? true}
+                onChange={(e) =>
+                  onUpdateVisual(selectedVisual.id, { showPieLegend: e.target.checked })
+                }
+                className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+              />
+            </label>
           </div>
         )}
 
-        {/* Gauge Target */}
-        {selectedVisual.type === 'gauge' && (
-          <div>
+        {/* Waterfall Total Bar Toggle */}
+        {selectedVisual.type === 'waterfall' && (
+          <div className="flex items-center justify-between rounded-md border border-slate-200 px-3 py-2 dark:border-slate-700">
             <label
-              htmlFor="vis-gauge-target"
-              className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300"
+              htmlFor="vis-waterfall-total"
+              className="cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-300"
             >
-              Target value (optional)
+              Show final total bar
             </label>
-            <input
-              id="vis-gauge-target"
-              type="number"
-              min={1}
-              step="any"
-              value={selectedVisual.gaugeTarget ?? ''}
-              onChange={(e) => {
-                const raw = e.target.value;
-                if (!raw) {
-                  onUpdateVisual(selectedVisual.id, { gaugeTarget: undefined });
-                  return;
-                }
-                const num = Number(raw);
-                if (Number.isFinite(num) && num > 0) {
-                  onUpdateVisual(selectedVisual.id, { gaugeTarget: num });
-                }
-              }}
-              placeholder="Auto (+20% of value)"
-              className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-            />
+            <button
+              id="vis-waterfall-total"
+              type="button"
+              role="switch"
+              aria-checked={selectedVisual.showWaterfallTotal ?? true}
+              aria-label="Show final total bar"
+              onClick={() =>
+                onUpdateVisual(selectedVisual.id, {
+                  showWaterfallTotal: !(selectedVisual.showWaterfallTotal ?? true),
+                })
+              }
+              className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${
+                (selectedVisual.showWaterfallTotal ?? true)
+                  ? 'bg-blue-600 dark:bg-blue-500'
+                  : 'bg-slate-300 dark:bg-slate-600'
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
+                  (selectedVisual.showWaterfallTotal ?? true) ? 'translate-x-4' : 'translate-x-0'
+                }`}
+              />
+            </button>
+          </div>
+        )}
+
+        {/* Hide Zero-Value Items Toggle */}
+        {(selectedVisual.type === 'column' ||
+          selectedVisual.type === 'bar' ||
+          selectedVisual.type === 'line' ||
+          selectedVisual.type === 'pie' ||
+          selectedVisual.type === 'table' ||
+          selectedVisual.type === 'funnel' ||
+          selectedVisual.type === 'treemap') && (
+          <div className="flex items-center justify-between rounded-md border border-slate-200 px-3 py-2 dark:border-slate-700">
+            <label
+              htmlFor="vis-hide-zero-values"
+              className="cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-300"
+            >
+              Hide zero-value items
+            </label>
+            <button
+              id="vis-hide-zero-values"
+              type="button"
+              role="switch"
+              aria-checked={Boolean(selectedVisual.hideZeroValues)}
+              aria-label="Hide zero-value items"
+              onClick={() =>
+                onUpdateVisual(selectedVisual.id, {
+                  hideZeroValues: !selectedVisual.hideZeroValues,
+                })
+              }
+              className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${
+                selectedVisual.hideZeroValues
+                  ? 'bg-blue-600 dark:bg-blue-500'
+                  : 'bg-slate-300 dark:bg-slate-600'
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
+                  selectedVisual.hideZeroValues ? 'translate-x-4' : 'translate-x-0'
+                }`}
+              />
+            </button>
+          </div>
+        )}
+
+        {/* Gauge Target & Range */}
+        {selectedVisual.type === 'gauge' && (
+          <div className="space-y-2.5">
+            <div>
+              <label
+                htmlFor="vis-gauge-target"
+                className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300"
+              >
+                Target value (optional)
+              </label>
+              <input
+                id="vis-gauge-target"
+                type="number"
+                min={1}
+                step="any"
+                value={selectedVisual.gaugeTarget ?? ''}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  if (!raw) {
+                    onUpdateVisual(selectedVisual.id, { gaugeTarget: undefined });
+                    return;
+                  }
+                  const num = Number(raw);
+                  if (Number.isFinite(num) && num > 0) {
+                    onUpdateVisual(selectedVisual.id, { gaugeTarget: num });
+                  }
+                }}
+                placeholder="Auto (+20% of value)"
+                className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label
+                  htmlFor="vis-gauge-min"
+                  className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300"
+                >
+                  Min range
+                </label>
+                <input
+                  id="vis-gauge-min"
+                  type="number"
+                  step="any"
+                  value={selectedVisual.gaugeMin ?? ''}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    if (!raw) {
+                      onUpdateVisual(selectedVisual.id, { gaugeMin: undefined });
+                      return;
+                    }
+                    const num = Number(raw);
+                    if (Number.isFinite(num)) {
+                      onUpdateVisual(selectedVisual.id, { gaugeMin: num });
+                    }
+                  }}
+                  placeholder="0"
+                  className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="vis-gauge-max"
+                  className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300"
+                >
+                  Max range
+                </label>
+                <input
+                  id="vis-gauge-max"
+                  type="number"
+                  step="any"
+                  value={selectedVisual.gaugeMax ?? ''}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    if (!raw) {
+                      onUpdateVisual(selectedVisual.id, { gaugeMax: undefined });
+                      return;
+                    }
+                    const num = Number(raw);
+                    if (Number.isFinite(num)) {
+                      onUpdateVisual(selectedVisual.id, { gaugeMax: num });
+                    }
+                  }}
+                  placeholder="Auto (target)"
+                  className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                />
+              </div>
+            </div>
           </div>
         )}
 
@@ -1571,12 +2150,64 @@ export function SettingsPanel({
                 className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
               />
             </label>
+            <label className="flex cursor-pointer items-center justify-between rounded-md border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 dark:border-slate-700 dark:text-slate-300">
+              <span>Show search bar</span>
+              <input
+                type="checkbox"
+                checked={selectedVisual.showTableSearch ?? true}
+                onChange={(e) =>
+                  onUpdateVisual(selectedVisual.id, {
+                    showTableSearch: e.target.checked,
+                  })
+                }
+                className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+              />
+            </label>
+            <label className="flex cursor-pointer items-center justify-between rounded-md border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 dark:border-slate-700 dark:text-slate-300">
+              <span>Show rank column</span>
+              <input
+                type="checkbox"
+                checked={Boolean(selectedVisual.showTableRank)}
+                onChange={(e) =>
+                  onUpdateVisual(selectedVisual.id, {
+                    showTableRank: e.target.checked,
+                  })
+                }
+                className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+              />
+            </label>
+            <label className="flex cursor-pointer items-center justify-between rounded-md border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 dark:border-slate-700 dark:text-slate-300">
+              <span>Show share % column</span>
+              <input
+                type="checkbox"
+                checked={selectedVisual.showTableShare ?? true}
+                onChange={(e) =>
+                  onUpdateVisual(selectedVisual.id, {
+                    showTableShare: e.target.checked,
+                  })
+                }
+                className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+              />
+            </label>
+            <label className="flex cursor-pointer items-center justify-between rounded-md border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 dark:border-slate-700 dark:text-slate-300">
+              <span>Inline data bars</span>
+              <input
+                type="checkbox"
+                checked={Boolean(selectedVisual.showTableDataBars)}
+                onChange={(e) =>
+                  onUpdateVisual(selectedVisual.id, {
+                    showTableDataBars: e.target.checked,
+                  })
+                }
+                className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+              />
+            </label>
           </div>
         )}
 
         {/* Stacked Column Display Mode */}
         {selectedVisual.type === 'stacked_column' && (
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             <span className="block text-xs font-medium text-slate-700 dark:text-slate-300">
               Comparison mode
             </span>
@@ -1613,6 +2244,40 @@ export function SettingsPanel({
                 );
               })}
             </div>
+            {(selectedVisual.stackedDisplayMode ?? 'stacked') === 'stacked' && (
+              <div className="flex items-center justify-between rounded-md border border-slate-200 px-3 py-2 dark:border-slate-700">
+                <label
+                  htmlFor="vis-show-stacked-totals"
+                  className="cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-300"
+                >
+                  Total labels above bars
+                </label>
+                <button
+                  id="vis-show-stacked-totals"
+                  type="button"
+                  role="switch"
+                  aria-checked={Boolean(selectedVisual.showStackedTotals)}
+                  aria-label="Total labels above bars"
+                  onClick={() =>
+                    onUpdateVisual(selectedVisual.id, {
+                      showStackedTotals: !selectedVisual.showStackedTotals,
+                    })
+                  }
+                  className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${
+                    selectedVisual.showStackedTotals
+                      ? 'bg-blue-600 dark:bg-blue-500'
+                      : 'bg-slate-300 dark:bg-slate-600'
+                  }`}
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
+                      selectedVisual.showStackedTotals ? 'translate-x-4' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+            )}
           </div>
         )}
 
@@ -3115,6 +3780,40 @@ export function SettingsPanel({
             }
             className="w-full accent-blue-600"
           />
+        </div>
+
+        {/* Colored Top Accent Strip Toggle */}
+        <div className="flex items-center justify-between rounded-md border border-slate-200 px-3 py-2 dark:border-slate-700">
+          <label
+            htmlFor="vis-show-card-accent"
+            className="cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-300"
+          >
+            Colored top accent strip
+          </label>
+          <button
+            id="vis-show-card-accent"
+            type="button"
+            role="switch"
+            aria-checked={Boolean(selectedVisual.showCardAccent)}
+            aria-label="Colored top accent strip"
+            onClick={() =>
+              onUpdateVisual(selectedVisual.id, {
+                showCardAccent: !selectedVisual.showCardAccent,
+              })
+            }
+            className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${
+              selectedVisual.showCardAccent
+                ? 'bg-blue-600 dark:bg-blue-500'
+                : 'bg-slate-300 dark:bg-slate-600'
+            }`}
+          >
+            <span
+              aria-hidden="true"
+              className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
+                selectedVisual.showCardAccent ? 'translate-x-4' : 'translate-x-0'
+              }`}
+            />
+          </button>
         </div>
 
         {/* Grid Size */}

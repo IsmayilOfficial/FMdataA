@@ -1,7 +1,10 @@
 import {
   type AggregationType,
+  type BarCornerStyle,
   type ColumnNumberFormat,
   type KpiThresholdsConfig,
+  type LineCurveType,
+  type LineStrokeWeight,
   type StackedDisplayMode,
   type StackedSeriesDatum,
   type ValueTransformMode,
@@ -353,5 +356,248 @@ export function computeFunnelConversions<T extends { value: number }>(
     };
   });
 }
+
+/**
+ * Computes proportional inline data bar width (0..100%) for a table cell value
+ * relative to the maximum absolute value in the visible table.
+ */
+export function computeDataBarWidthPercent(value: number, maxAbs: number): number {
+  if (!Number.isFinite(value) || !Number.isFinite(maxAbs) || maxAbs <= 1e-12) return 0;
+  const pct = (Math.abs(value) / maxAbs) * 100;
+  return Number(Math.min(100, Math.max(0, pct)).toFixed(1));
+}
+
+/**
+ * Formats a treemap tile's share percentage relative to the total positive treemap value.
+ */
+export function formatTreemapShareLabel(value: number, total: number): string {
+  if (!Number.isFinite(value) || value <= 0 || !Number.isFinite(total) || total <= 1e-12) {
+    return '';
+  }
+  const pct = (value / total) * 100;
+  return `${pct.toFixed(1)}%`;
+}
+
+/**
+ * Computes the arithmetic mean across finite series values for average benchmark lines.
+ */
+export function computeSeriesMean(items: Array<{ value: number }>): number | null {
+  let sum = 0;
+  let count = 0;
+  for (const item of items) {
+    if (Number.isFinite(item.value)) {
+      sum += item.value;
+      count += 1;
+    }
+  }
+  if (count === 0) return null;
+  return sum / count;
+}
+
+export interface GaugeMetrics {
+  min: number;
+  max: number;
+  target: number;
+  ratio: number;
+  pctOfTarget: number;
+  achieved: number;
+  remaining: number;
+}
+
+/**
+ * Computes normalized gauge fill metrics honoring optional custom min/max bounds.
+ */
+export function computeGaugeMetrics(
+  currentVal: number,
+  targetVal: number,
+  minOverride?: number,
+  maxOverride?: number
+): GaugeMetrics {
+  const safeCurrent = Number.isFinite(currentVal) ? currentVal : 0;
+  const safeTarget = Number.isFinite(targetVal) && targetVal > 0 ? targetVal : 100;
+  const min =
+    typeof minOverride === 'number' && Number.isFinite(minOverride) ? minOverride : 0;
+  const max =
+    typeof maxOverride === 'number' && Number.isFinite(maxOverride) && maxOverride > min
+      ? maxOverride
+      : Math.max(safeTarget, min + 1);
+  const span = Math.max(1e-9, max - min);
+  const ratio = Math.max(0, Math.min(1, (safeCurrent - min) / span));
+  const targetSpan = safeTarget - min;
+  const pctOfTarget = targetSpan > 1e-9 ? ((safeCurrent - min) / targetSpan) * 100 : 0;
+  const achieved = Math.max(0, Math.min(span, safeCurrent - min));
+  const remaining = Math.max(0, span - achieved);
+
+  return {
+    min,
+    max,
+    target: safeTarget,
+    ratio,
+    pctOfTarget,
+    achieved,
+    remaining,
+  };
+}
+
+/**
+ * Sums finite numeric slice values for centered donut ring total readouts.
+ */
+export function computeDonutCenterTotal(items: Array<{ value: number }>): number {
+  let sum = 0;
+  for (const item of items) {
+    if (Number.isFinite(item.value)) {
+      sum += item.value;
+    }
+  }
+  return sum;
+}
+
+/**
+ * Truncates scatter point category labels cleanly so dots stay legible.
+ */
+export function truncateScatterPointLabel(label: unknown, maxLength = 14): string {
+  const raw = label === null || label === undefined ? '' : String(label).trim();
+  if (!raw) return '';
+  if (maxLength <= 1 || raw.length <= maxLength) return raw;
+  return `${raw.slice(0, maxLength - 1)}…`;
+}
+
+/**
+ * Removes near-zero items when hideZeros is enabled, preserving non-zero positive and negative values.
+ */
+export function filterZeroValueItems<T extends { value: number }>(
+  items: T[],
+  hideZeros: boolean
+): T[] {
+  if (!hideZeros) return items;
+  return items.filter((item) => Number.isFinite(item.value) && Math.abs(item.value) > 1e-12);
+}
+
+/**
+ * Computes the statistical median across finite series values for median benchmark lines.
+ */
+export function computeSeriesMedian(items: Array<{ value: number }>): number | null {
+  const valid: number[] = [];
+  for (const item of items) {
+    if (Number.isFinite(item.value)) {
+      valid.push(item.value);
+    }
+  }
+  if (valid.length === 0) return null;
+  valid.sort((a, b) => a - b);
+  const mid = Math.floor(valid.length / 2);
+  if (valid.length % 2 === 1) {
+    return valid[mid];
+  }
+  return (valid[mid - 1] + valid[mid]) / 2;
+}
+
+/**
+ * Resolves the effective Recharts line curve type, preserving monotone smoothing when trend lines are shown.
+ */
+export function resolveLineCurveType(
+  curveType: LineCurveType | undefined,
+  showTrendLine: boolean
+): LineCurveType {
+  if (curveType === 'monotone' || curveType === 'linear' || curveType === 'stepAfter') {
+    return curveType;
+  }
+  return showTrendLine ? 'monotone' : 'linear';
+}
+
+/**
+ * Resolves the effective Recharts stroke width in pixels for thin, medium, or bold line weights.
+ */
+export function resolveLineStrokeWidth(weight: LineStrokeWeight | undefined): number {
+  if (weight === 'thin') return 1.5;
+  if (weight === 'bold') return 3.5;
+  return 2.25;
+}
+
+/**
+ * Returns a Recharts 4-corner bar radius tuple honoring rounded vs square corner style.
+ */
+export function resolveBarCornerRadius(
+  style: BarCornerStyle | undefined,
+  orientation: 'vertical' | 'horizontal' | 'all' = 'vertical',
+  px = 4
+): [number, number, number, number] {
+  if (style === 'square') return [0, 0, 0, 0];
+  if (orientation === 'horizontal') return [0, px, px, 0];
+  if (orientation === 'all') return [px, px, px, px];
+  return [px, px, 0, 0];
+}
+
+export interface GradientStop {
+  offset: string;
+  opacity: number;
+}
+
+/**
+ * Produces a DOM-safe SVG gradient ID suffix from a visual ID.
+ */
+export function sanitizeGradientId(id: string): string {
+  return id.replace(/[^a-zA-Z0-9_-]/g, '_');
+}
+
+/**
+ * Returns multi-stop opacity definitions for smooth SVG linear gradients on area and bar/column fills.
+ */
+export function computeGradientStops(
+  kind: 'area' | 'column' | 'bar',
+  useGradient: boolean,
+  isDark: boolean
+): GradientStop[] {
+  if (kind === 'area') {
+    if (useGradient) {
+      return isDark
+        ? [
+            { offset: '0%', opacity: 0.56 },
+            { offset: '55%', opacity: 0.22 },
+            { offset: '100%', opacity: 0.02 },
+          ]
+        : [
+            { offset: '0%', opacity: 0.46 },
+            { offset: '55%', opacity: 0.16 },
+            { offset: '100%', opacity: 0.02 },
+          ];
+    }
+    return [
+      { offset: '5%', opacity: isDark ? 0.34 : 0.26 },
+      { offset: '95%', opacity: 0.02 },
+    ];
+  }
+
+  if (kind === 'bar') {
+    return isDark
+      ? [
+          { offset: '0%', opacity: 0.56 },
+          { offset: '55%', opacity: 0.86 },
+          { offset: '100%', opacity: 1 },
+        ]
+      : [
+          { offset: '0%', opacity: 0.58 },
+          { offset: '55%', opacity: 0.88 },
+          { offset: '100%', opacity: 1 },
+        ];
+  }
+
+  return isDark
+    ? [
+        { offset: '0%', opacity: 1 },
+        { offset: '55%', opacity: 0.86 },
+        { offset: '100%', opacity: 0.56 },
+      ]
+    : [
+        { offset: '0%', opacity: 1 },
+        { offset: '55%', opacity: 0.88 },
+        { offset: '100%', opacity: 0.58 },
+      ];
+}
+
+
+
+
+
 
 

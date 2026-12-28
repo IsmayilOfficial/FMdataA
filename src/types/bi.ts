@@ -67,6 +67,12 @@ export type StackedDisplayMode = 'stacked' | 'percent' | 'grouped';
 
 export type SlicerDisplayMode = 'list' | 'chips' | 'dropdown';
 
+export type LineCurveType = 'monotone' | 'linear' | 'stepAfter';
+
+export type LineStrokeWeight = 'thin' | 'medium' | 'bold';
+
+export type BarCornerStyle = 'rounded' | 'square';
+
 export interface VisualDrillPath {
   year?: string;
   quarter?: string;
@@ -92,6 +98,8 @@ export interface VisualConfig {
   dateGranularity: DateGranularity;
   colorPalette: string;
   donut?: boolean;
+  showDonutCenterTotal?: boolean;
+  showPieLegend?: boolean;
   showTrendLine?: boolean;
   trendLineType?: TrendLineType;
   trendLineColor?: string;
@@ -110,6 +118,7 @@ export interface VisualConfig {
   anomalyThreshold?: number;
   autoDetectOutliers?: boolean;
   heatmapMode?: 'matrix' | 'correlation';
+  showHeatmapLabels?: boolean;
   gaugeTarget?: number;
   gaugeMin?: number;
   gaugeMax?: number;
@@ -117,8 +126,18 @@ export interface VisualConfig {
   drillPath?: VisualDrillPath;
   tableConditionalFormatting?: boolean;
   showTableTotals?: boolean;
+  showTableSearch?: boolean;
+  showTableRank?: boolean;
+  showTableShare?: boolean;
+  showTableDataBars?: boolean;
+  showTreemapPercent?: boolean;
   showAreaFill?: boolean;
+  useGradientFill?: boolean;
+  lineCurveType?: LineCurveType;
+  lineStrokeWidth?: LineStrokeWeight;
+  barCornerStyle?: BarCornerStyle;
   stackedDisplayMode?: StackedDisplayMode;
+  showStackedTotals?: boolean;
   slicerDisplayMode?: SlicerDisplayMode;
   showXAxis?: boolean;
   showYAxis?: boolean;
@@ -130,13 +149,19 @@ export interface VisualConfig {
   showDataLabels?: boolean;
   showParetoLine?: boolean;
   showPiePercentLabels?: boolean;
+  hideZeroValues?: boolean;
+  showWaterfallTotal?: boolean;
   showScatterQuadrants?: boolean;
+  showScatterLabels?: boolean;
   showFunnelConversion?: boolean;
   showKpiPeriodComparison?: boolean;
+  showKpiSparkline?: boolean;
   kpiThresholds?: KpiThresholdsConfig;
   numberFormatOverride?: ColumnNumberFormat;
   targetLineValue?: number;
   targetLineLabel?: string;
+  showAverageLine?: boolean;
+  showMedianLine?: boolean;
   movingAverageWindow?: number;
   topNLimit?: number;
   groupOtherBucket?: boolean;
@@ -149,6 +174,7 @@ export interface VisualConfig {
   colStart?: number; // 1..12 snapped starting column on desktop grid
   height: number; // px (220 - 560)
   backgroundOpacity?: number; // 0 - 100%
+  showCardAccent?: boolean;
   highlightOnClick?: boolean; // default true
 }
 

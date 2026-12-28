@@ -970,3 +970,103 @@ export async function exportCanvasPdf(
   pdf.addImage(dataUrl, 'PNG', 0, 0, width, height);
   pdf.save(`${sanitizeFileSlug(pageName)}.pdf`);
 }
+
+export interface PageMarkdownVisualEntry {
+  title: string;
+  subtitle?: string;
+  type: VisualConfig['type'];
+  kpiValue?: string;
+  rows?: Array<{ label: string; value: string }>;
+  note?: string;
+}
+
+export interface PageMarkdownSummaryParams {
+  reportTitle?: string;
+  reportSubtitle?: string;
+  pageName: string;
+  datasetName: string;
+  totalRowCount: number;
+  filteredRowCount: number;
+  filterLabels?: string[];
+  speakerNotes?: string;
+  visuals: PageMarkdownVisualEntry[];
+  generatedDate?: string;
+}
+
+function escapeMarkdownCell(text: string): string {
+  return text.replace(/\|/g, '\\|').replace(/\r?\n/g, ' ').trim();
+}
+
+export function buildPageMarkdownSummary(params: PageMarkdownSummaryParams): string {
+  const lines: string[] = [];
+  const heading = params.reportTitle?.trim() || params.pageName;
+  lines.push(`# ${heading}`);
+  if (params.reportSubtitle?.trim()) {
+    lines.push('');
+    lines.push(params.reportSubtitle.trim());
+  }
+  lines.push('');
+  lines.push(`- **Page**: ${params.pageName}`);
+  lines.push(`- **Dataset**: ${params.datasetName}`);
+  lines.push(
+    `- **Rows**: ${params.filteredRowCount.toLocaleString()} / ${params.totalRowCount.toLocaleString()}`
+  );
+  if (params.generatedDate) {
+    lines.push(`- **Generated**: ${params.generatedDate}`);
+  }
+  if (params.filterLabels && params.filterLabels.length > 0) {
+    lines.push(`- **Active filters**: ${params.filterLabels.join('; ')}`);
+  }
+
+  if (params.speakerNotes?.trim()) {
+    lines.push('');
+    lines.push('## Speaker Notes');
+    lines.push('');
+    lines.push(params.speakerNotes.trim());
+  }
+
+  for (const vis of params.visuals) {
+    lines.push('');
+    lines.push(`## ${vis.title}`);
+    if (vis.subtitle?.trim()) {
+      lines.push('');
+      lines.push(`*${vis.subtitle.trim()}*`);
+    }
+    if (vis.kpiValue !== undefined) {
+      lines.push('');
+      lines.push(`**Value**: ${vis.kpiValue}`);
+    }
+    if (vis.rows && vis.rows.length > 0) {
+      lines.push('');
+      lines.push('| Category | Value |');
+      lines.push('| --- | ---: |');
+      for (const row of vis.rows) {
+        lines.push(`| ${escapeMarkdownCell(row.label)} | ${escapeMarkdownCell(row.value)} |`);
+      }
+    }
+    if (vis.note?.trim()) {
+      lines.push('');
+      lines.push(`> ${vis.note.trim().replace(/\r?\n/g, '\n> ')}`);
+    }
+  }
+
+  lines.push('');
+  return lines.join('\n');
+}
+
+export function exportPageMarkdownSummary(params: PageMarkdownSummaryParams): void {
+  const markdown = buildPageMarkdownSummary({
+    ...params,
+    generatedDate: params.generatedDate ?? new Date().toLocaleDateString(),
+  });
+  const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `${sanitizeFileSlug(params.pageName)}-summary.md`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+

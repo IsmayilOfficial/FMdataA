@@ -74,14 +74,27 @@ import { prefersReducedMotion, useAnimatedNumber } from '../hooks/useAnimatedNum
 import { buildChartMotionKey, getStaggerStyle } from '../utils/chartAnimation';
 import {
   classifyScatterQuadrant,
+  computeDataBarWidthPercent,
+  computeDonutCenterTotal,
   computeFunnelConversions,
+  computeGaugeMetrics,
+  computeGradientStops,
   computeParetoSeries,
   computeScatterQuadrantMeans,
+  computeSeriesMean,
+  computeSeriesMedian,
   computeTableSummaryTotal,
   evaluateKpiThresholdStatus,
+  filterZeroValueItems,
   formatPieSliceLabel,
+  formatTreemapShareLabel,
   normalizeStackedColumnRows,
+  resolveBarCornerRadius,
+  resolveLineCurveType,
+  resolveLineStrokeWidth,
   resolveVisualColumnFormat,
+  sanitizeGradientId,
+  truncateScatterPointLabel,
 } from '../utils/visualFormatting';
 
 interface VisualCardProps {
@@ -497,6 +510,8 @@ interface CustomTreemapContentProps {
   categoryKey?: string;
   colors: string[];
   formattedValue?: string;
+  shareLabel?: string;
+  showSharePercent?: boolean;
   isHighlighted?: boolean;
   interactive?: boolean;
   onSelectKey?: (
@@ -516,6 +531,8 @@ function CustomTreemapTile(props: CustomTreemapContentProps) {
     name = '',
     colors,
     formattedValue = '',
+    shareLabel = '',
+    showSharePercent = false,
     isHighlighted = true,
     interactive = true,
     onSelectKey,
@@ -560,7 +577,7 @@ function CustomTreemapTile(props: CustomTreemapContentProps) {
             : name}
         </text>
       )}
-      {showValue && formattedValue && (
+      {(showValue && formattedValue) || (showSharePercent && shareLabel && width > 64 && height > 44) ? (
         <text
           x={x + 8}
           y={y + 34}
@@ -568,9 +585,13 @@ function CustomTreemapTile(props: CustomTreemapContentProps) {
           fontSize={10}
           className="pointer-events-none font-mono select-none"
         >
-          {formattedValue}
+          {showSharePercent && shareLabel
+            ? showValue && formattedValue && width > 110
+              ? `${formattedValue} · ${shareLabel}`
+              : shareLabel
+            : formattedValue}
         </text>
-      )}
+      ) : null}
     </g>
   );
 }
@@ -687,7 +708,7 @@ export function VisualCard({
   const [editingNote, setEditingNote] = useState(false);
   const [noteDraft, setNoteDraft] = useState(visual.note ?? '');
   const [cardMenuOpen, setCardMenuOpen] = useState(false);
-  const [cardMenuPageAction, setCardMenuPageAction] = useState<'copy' | 'move' | null>(null);
+  const [cardMenuPageAction, setCardMenuPageAction] = useState<'copy' | 'move' | 'type' | null>(null);
   const [isExportingCardPng, setIsExportingCardPng] = useState(false);
   const cardMenuRef = useRef<HTMLDivElement>(null);
   const [slicerSearch, setSlicerSearch] = useState('');
@@ -881,14 +902,28 @@ export function VisualCard({
     resetKey: datasetKey,
     enabled: shouldAnimateMetric && visual.type === 'kpi',
   });
-  const chartData = activeAggResult?.chartData ?? [];
+  const rawChartData = activeAggResult?.chartData ?? [];
+  const shouldHideZeros =
+    Boolean(visual.hideZeroValues) &&
+    (visual.type === 'column' ||
+      visual.type === 'bar' ||
+      visual.type === 'line' ||
+      visual.type === 'pie' ||
+      visual.type === 'table' ||
+      visual.type === 'funnel' ||
+      visual.type === 'treemap');
+  const chartData = shouldHideZeros ? filterZeroValueItems(rawChartData, true) : rawChartData;
   const heatmapData = activeAggResult?.heatmapData;
   const correlationData = activeAggResult?.correlationData;
   const stackedData = activeAggResult?.stackedData ?? [];
   const stackedSeriesKeys = activeAggResult?.stackedSeriesKeys ?? [];
   const comboData = activeAggResult?.comboData ?? [];
   const scatterData = activeAggResult?.scatterData ?? [];
-  const waterfallData = activeAggResult?.waterfallData ?? [];
+  const rawWaterfallData = activeAggResult?.waterfallData ?? [];
+  const waterfallData =
+    visual.showWaterfallTotal === false
+      ? rawWaterfallData.filter((d) => !d.isTotal)
+      : rawWaterfallData;
   const sparklineField = activeAggResult?.sparklineField;
   const effectiveDateGranularity =
     activeAggResult?.effectiveDateGranularity ?? visual.dateGranularity;
@@ -930,7 +965,8 @@ export function VisualCard({
 
   const displayedTableData = useMemo(() => {
     if (visual.type !== 'table') return chartData;
-    const q = tableSearch.trim().toLowerCase();
+    const searchEnabled = visual.showTableSearch ?? true;
+    const q = searchEnabled ? tableSearch.trim().toLowerCase() : '';
     const filtered = q
       ? baseTableData.filter((d) => d.label.toLowerCase().includes(q))
       : baseTableData;
@@ -949,7 +985,7 @@ export function VisualCard({
         String(a.sortOrder).localeCompare(String(b.sortOrder), undefined, { numeric: true })
       );
     });
-  }, [visual.type, chartData, baseTableData, tableSearch, tableSort]);
+  }, [visual.type, visual.showTableSearch, chartData, baseTableData, tableSearch, tableSort]);
 
   const totalTableSum = useMemo(
     () => displayedTableData.reduce((acc, d) => acc + Math.max(0, d.value), 0),
@@ -1108,6 +1144,50 @@ export function VisualCard({
           activeColumnFormat
         )}`
       : null;
+  const averageLineValue =
+    visual.showAverageLine &&
+    (visual.type === 'column' || visual.type === 'bar' || visual.type === 'line')
+      ? computeSeriesMean(chartData)
+      : null;
+  const averageLineColor = isDark ? '#38bdf8' : '#0284c7';
+  const averageLineDisplay =
+    averageLineValue !== null
+      ? `Avg: ${formatMetricValue(
+          averageLineValue,
+          visual.aggregation,
+          true,
+          activeColumnFormat
+        )}`
+      : null;
+  const medianLineValue =
+    visual.showMedianLine &&
+    (visual.type === 'column' || visual.type === 'bar' || visual.type === 'line')
+      ? computeSeriesMedian(chartData)
+      : null;
+  const medianLineColor = isDark ? '#c084fc' : '#9333ea';
+  const medianLineDisplay =
+    medianLineValue !== null
+      ? `Median: ${formatMetricValue(
+          medianLineValue,
+          visual.aggregation,
+          true,
+          activeColumnFormat
+        )}`
+      : null;
+  const resolvedLineCurve = resolveLineCurveType(
+    visual.lineCurveType,
+    Boolean(visual.showTrendLine)
+  );
+  const resolvedComboCurve = resolveLineCurveType(visual.lineCurveType, true);
+  const resolvedLineStrokeWidth = resolveLineStrokeWidth(visual.lineStrokeWidth);
+  const barRadiusVertical = resolveBarCornerRadius(visual.barCornerStyle, 'vertical');
+  const barRadiusHorizontal = resolveBarCornerRadius(visual.barCornerStyle, 'horizontal');
+  const barRadiusAll = resolveBarCornerRadius(visual.barCornerStyle, 'all');
+  const useGradientFill = Boolean(visual.useGradientFill);
+  const safeVisualGradId = sanitizeGradientId(visual.id);
+  const areaGradientStops = computeGradientStops('area', useGradientFill, isDark);
+  const columnGradientStops = computeGradientStops('column', useGradientFill, isDark);
+  const barGradientStops = computeGradientStops('bar', useGradientFill, isDark);
 
   const shouldAnimateChart = !disableCountUp && !prefersReducedMotion();
   const showDataLabels = Boolean(visual.showDataLabels);
@@ -1179,7 +1259,7 @@ export function VisualCard({
       const formattedBaseline = isSubsetActive
         ? formatMetricValue(baselineKpiResult.value, visual.aggregation, true, activeColumnFormat)
         : null;
-      const hasSparkline = chartData.length >= 2;
+      const hasSparkline = (visual.showKpiSparkline ?? true) && chartData.length >= 2;
       const sparkGradId = `kpi_spark_${visual.id.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
       const periodComparison =
         (visual.showKpiPeriodComparison ?? true) ? computeKpiPeriodComparison(chartData) : null;
@@ -1363,11 +1443,17 @@ export function VisualCard({
           : matchingGoal && matchingGoal.targetValue > 0
             ? matchingGoal.targetValue
             : autoTarget;
-      const ratio = targetVal > 0 ? Math.max(0, Math.min(1, currentVal / targetVal)) : 0;
-      const pct = targetVal > 0 ? (currentVal / targetVal) * 100 : 0;
+      const gaugeMetrics = computeGaugeMetrics(
+        currentVal,
+        targetVal,
+        visual.gaugeMin,
+        visual.gaugeMax
+      );
+      const ratio = gaugeMetrics.ratio;
+      const pct = gaugeMetrics.pctOfTarget;
       const gaugeData = [
-        { name: 'Achieved', value: Math.max(0, Math.min(currentVal, targetVal)) },
-        { name: 'Remaining', value: Math.max(0, targetVal - Math.max(0, currentVal)) },
+        { name: 'Achieved', value: gaugeMetrics.achieved },
+        { name: 'Remaining', value: gaugeMetrics.remaining },
       ];
 
       return (
@@ -1406,14 +1492,16 @@ export function VisualCard({
             </div>
           </div>
           <div className="flex items-center justify-between border-t border-slate-100 pt-1.5 text-[11px] text-slate-500 tabular-nums dark:border-slate-800 dark:text-slate-400">
-            <span>0</span>
+            <span>
+              {formatMetricValue(gaugeMetrics.min, visual.aggregation, true, activeColumnFormat)}
+            </span>
             <span>
               {isSubsetActive
                 ? `Subset of ${formatMetricValue(baselineKpiResult.value, visual.aggregation, true, activeColumnFormat)}`
                 : `${Math.round(ratio * 100)}%`}
             </span>
             <span>
-              {formatMetricValue(targetVal, visual.aggregation, true, activeColumnFormat)}
+              {formatMetricValue(gaugeMetrics.max, visual.aggregation, true, activeColumnFormat)}
             </span>
           </div>
         </div>
@@ -1741,7 +1829,7 @@ export function VisualCard({
                                 isRowSelected ? 'ring-1 ring-slate-900/70 dark:ring-white/80' : ''
                               } ${isDimmed ? 'opacity-30' : 'opacity-100 hover:brightness-95 dark:hover:brightness-110'}`}
                             >
-                              {compactVal}
+                              {(visual.showHeatmapLabels ?? true) ? compactVal : null}
                             </button>
                           </td>
                         );
@@ -1782,6 +1870,32 @@ export function VisualCard({
             margin={{ top: 10, right: 12, left: 4, bottom: 20 }}
             barGap={isGroupedMode ? 3 : undefined}
           >
+            {useGradientFill && (
+              <defs>
+                {stackedSeriesKeys.map((seriesName, idx) => {
+                  const seriesColor = palette.colors[idx % palette.colors.length];
+                  return (
+                    <linearGradient
+                      key={seriesName}
+                      id={`stacked_grad_${safeVisualGradId}_${idx}`}
+                      x1="0"
+                      y1="0"
+                      x2="0"
+                      y2="1"
+                    >
+                      {columnGradientStops.map((s) => (
+                        <stop
+                          key={s.offset}
+                          offset={s.offset}
+                          stopColor={seriesColor}
+                          stopOpacity={s.opacity}
+                        />
+                      ))}
+                    </linearGradient>
+                  );
+                })}
+              </defs>
+            )}
             <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={gridStroke} />
             <XAxis
               dataKey="label"
@@ -1876,6 +1990,9 @@ export function VisualCard({
             <Legend wrapperStyle={{ fontSize: '11px', color: axisTickColor }} />
             {stackedSeriesKeys.map((seriesName, idx) => {
               const seriesColor = palette.colors[idx % palette.colors.length];
+              const seriesFill = useGradientFill
+                ? `url(#stacked_grad_${safeVisualGradId}_${idx})`
+                : seriesColor;
               const isTopBar = isGroupedMode || idx === stackedSeriesKeys.length - 1;
               return (
                 <Bar
@@ -1883,8 +2000,8 @@ export function VisualCard({
                   name={seriesName}
                   dataKey={`s_${idx}`}
                   stackId={isGroupedMode ? undefined : 'stacked'}
-                  fill={seriesColor}
-                  radius={isTopBar ? [4, 4, 0, 0] : [0, 0, 0, 0]}
+                  fill={seriesFill}
+                  radius={isTopBar ? barRadiusVertical : [0, 0, 0, 0]}
                   maxBarSize={isGroupedMode ? 28 : 48}
                   isAnimationActive={false}
                   className={canHighlightOnClick ? 'cursor-pointer' : undefined}
@@ -1897,7 +2014,7 @@ export function VisualCard({
                   {stackedData.map((row, rowIdx) => (
                     <Cell
                       key={`${seriesName}_${row.key}`}
-                      fill={seriesColor}
+                      fill={seriesFill}
                       fillOpacity={row.isHighlighted ? 0.95 : 0.22}
                       className={shouldAnimateChart ? 'animate-chart-bar-y' : undefined}
                       style={getStaggerStyle(rowIdx, shouldAnimateChart, 22, 18)}
@@ -1924,7 +2041,9 @@ export function VisualCard({
                       formatter={formatDataLabel}
                     />
                   )}
-                  {showDataLabels && stackedMode === 'stacked' && idx === stackedSeriesKeys.length - 1 && (
+                  {(showDataLabels || Boolean(visual.showStackedTotals)) &&
+                    stackedMode === 'stacked' &&
+                    idx === stackedSeriesKeys.length - 1 && (
                     <LabelList
                       dataKey="total"
                       position="top"
@@ -1972,6 +2091,26 @@ export function VisualCard({
       return (
         <ResponsiveContainer width="100%" height="100%">
           <ComposedChart key={chartMotionKey} data={comboData} margin={{ top: 10, right: 16, left: 4, bottom: 20 }}>
+            {useGradientFill && (
+              <defs>
+                <linearGradient
+                  id={`combo_bar_grad_${safeVisualGradId}`}
+                  x1="0"
+                  y1="0"
+                  x2="0"
+                  y2="1"
+                >
+                  {columnGradientStops.map((s) => (
+                    <stop
+                      key={s.offset}
+                      offset={s.offset}
+                      stopColor={palette.primary}
+                      stopOpacity={s.opacity}
+                    />
+                  ))}
+                </linearGradient>
+              </defs>
+            )}
             <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={gridStroke} />
             <XAxis
               dataKey="label"
@@ -2063,7 +2202,7 @@ export function VisualCard({
               yAxisId="left"
               name={effectiveValueField}
               dataKey="barValue"
-              radius={[4, 4, 0, 0]}
+              radius={barRadiusVertical}
               maxBarSize={44}
               isAnimationActive={false}
               className={canHighlightOnClick ? 'cursor-pointer' : undefined}
@@ -2076,7 +2215,7 @@ export function VisualCard({
               {comboData.map((entry, idx) => (
                 <Cell
                   key={entry.key}
-                  fill={palette.primary}
+                  fill={useGradientFill ? `url(#combo_bar_grad_${safeVisualGradId})` : palette.primary}
                   fillOpacity={entry.isHighlighted ? 0.9 : 0.22}
                   className={shouldAnimateChart ? 'animate-chart-bar-y' : undefined}
                   style={getStaggerStyle(idx, shouldAnimateChart)}
@@ -2095,7 +2234,7 @@ export function VisualCard({
             {hasCrossHighlight && (
               <Line
                 yAxisId="right"
-                type="monotone"
+                type={resolvedComboCurve}
                 dataKey="baselineLineValue"
                 stroke={lineColor}
                 strokeOpacity={0.22}
@@ -2108,11 +2247,11 @@ export function VisualCard({
             )}
             <Line
               yAxisId="right"
-              type="monotone"
+              type={resolvedComboCurve}
               name={resolvedSecondaryValueField}
               dataKey="lineValue"
               stroke={lineColor}
-              strokeWidth={2.25}
+              strokeWidth={resolvedLineStrokeWidth}
               isAnimationActive={shouldAnimateChart}
               animationDuration={420}
               dot={(dotProps) => {
@@ -2350,6 +2489,16 @@ export function VisualCard({
                   style={getStaggerStyle(idx, shouldAnimateChart, 18, 28)}
                 />
               ))}
+              {visual.showScatterLabels && (
+                <LabelList
+                  dataKey="label"
+                  position="top"
+                  offset={6}
+                  fill={axisTickColor}
+                  fontSize={10}
+                  formatter={(v: unknown) => truncateScatterPointLabel(v, 14)}
+                />
+              )}
             </Scatter>
           </ScatterChart>
         </ResponsiveContainer>
@@ -2416,7 +2565,7 @@ export function VisualCard({
             <Bar
               dataKey="range"
               maxBarSize={46}
-              radius={[4, 4, 4, 4]}
+              radius={barRadiusAll}
               isAnimationActive={false}
               className={canHighlightOnClick ? 'cursor-pointer' : undefined}
               onClick={(_entry, index, e) => {
@@ -2465,19 +2614,20 @@ export function VisualCard({
     }
 
     if (visual.type === 'treemap') {
-      const treemapNodes = chartData
-        .filter((d) => d.value > 0)
-        .slice(0, 24)
-        .map((d) => ({
-          name: d.label,
-          categoryKey: d.key,
-          value: d.value,
-          baselineValue: d.baselineValue,
-          filteredCount: d.filteredCount,
-          baselineCount: d.baselineCount,
-          formattedValue: formatMetricValue(d.value, visual.aggregation, true, activeColumnFormat),
-          isHighlighted: d.isHighlighted,
-        }));
+      const positiveTreemapData = chartData.filter((d) => d.value > 0).slice(0, 24);
+      const treemapTotal = positiveTreemapData.reduce((acc, d) => acc + d.value, 0);
+      const showTreemapPercent = Boolean(visual.showTreemapPercent);
+      const treemapNodes = positiveTreemapData.map((d) => ({
+        name: d.label,
+        categoryKey: d.key,
+        value: d.value,
+        baselineValue: d.baselineValue,
+        filteredCount: d.filteredCount,
+        baselineCount: d.baselineCount,
+        formattedValue: formatMetricValue(d.value, visual.aggregation, true, activeColumnFormat),
+        shareLabel: formatTreemapShareLabel(d.value, treemapTotal),
+        isHighlighted: d.isHighlighted,
+      }));
 
       if (treemapNodes.length === 0) {
         return (
@@ -2497,6 +2647,7 @@ export function VisualCard({
             content={
               <CustomTreemapTile
                 colors={palette.colors}
+                showSharePercent={showTreemapPercent}
                 interactive={canHighlightOnClick}
                 onSelectKey={handleItemClick}
               />
@@ -2509,6 +2660,7 @@ export function VisualCard({
                   name?: string;
                   value?: number;
                   baselineValue?: number;
+                  shareLabel?: string;
                   filteredCount?: number;
                   baselineCount?: number;
                 };
@@ -2526,6 +2678,11 @@ export function VisualCard({
                         {formatMetricValue(val, visual.aggregation, false, activeColumnFormat)}
                       </span>
                     </p>
+                    {showTreemapPercent && item.shareLabel && (
+                      <p className="mt-0.5 font-mono text-[11px] text-sky-700 tabular-nums dark:text-sky-400">
+                        Share: {item.shareLabel}
+                      </p>
+                    )}
                     {hasDiff && (
                       <p className="mt-0.5 font-mono text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
                         Total:{' '}
@@ -2640,6 +2797,26 @@ export function VisualCard({
               data={paretoData}
               margin={{ top: showDataLabels ? 20 : 10, right: 12, left: 4, bottom: 20 }}
             >
+              {useGradientFill && (
+                <defs>
+                  <linearGradient
+                    id={`col_grad_${safeVisualGradId}`}
+                    x1="0"
+                    y1="0"
+                    x2="0"
+                    y2="1"
+                  >
+                    {columnGradientStops.map((s) => (
+                      <stop
+                        key={s.offset}
+                        offset={s.offset}
+                        stopColor={palette.primary}
+                        stopOpacity={s.opacity}
+                      />
+                    ))}
+                  </linearGradient>
+                </defs>
+              )}
               <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={gridStroke} />
               <XAxis
                 dataKey="label"
@@ -2688,9 +2865,9 @@ export function VisualCard({
                 dataKey="value"
                 name={valueLabel}
                 stackId={showStackedRemainder ? 'cross' : undefined}
-                radius={showStackedRemainder ? [0, 0, 0, 0] : [4, 4, 0, 0]}
+                radius={showStackedRemainder ? [0, 0, 0, 0] : barRadiusVertical}
                 maxBarSize={48}
-                fill={palette.primary}
+                fill={useGradientFill ? `url(#col_grad_${safeVisualGradId})` : palette.primary}
                 isAnimationActive={false}
                 className={canHighlightOnClick ? 'cursor-pointer' : undefined}
                 onClick={(_entry, index, e) => {
@@ -2702,7 +2879,7 @@ export function VisualCard({
                 {paretoData.map((entry, idx) => (
                   <Cell
                     key={entry.key}
-                    fill={palette.primary}
+                    fill={useGradientFill ? `url(#col_grad_${safeVisualGradId})` : palette.primary}
                     fillOpacity={entry.isHighlighted ? 1 : 0.22}
                     className={shouldAnimateChart ? 'animate-chart-bar-y' : undefined}
                     style={getStaggerStyle(idx, shouldAnimateChart)}
@@ -2724,7 +2901,7 @@ export function VisualCard({
                   dataKey="remainderValue"
                   stackId="cross"
                   legendType="none"
-                  radius={[4, 4, 0, 0]}
+                  radius={barRadiusVertical}
                   maxBarSize={48}
                   isAnimationActive={false}
                   className={canHighlightOnClick ? 'cursor-pointer' : undefined}
@@ -2793,6 +2970,40 @@ export function VisualCard({
                   }}
                 />
               )}
+              {averageLineValue !== null && averageLineDisplay && (
+                <ReferenceLine
+                  yAxisId="left"
+                  y={averageLineValue}
+                  stroke={averageLineColor}
+                  strokeDasharray="4 4"
+                  strokeWidth={1.5}
+                  ifOverflow="extendDomain"
+                  label={{
+                    value: averageLineDisplay,
+                    position: 'insideBottomLeft',
+                    fill: averageLineColor,
+                    fontSize: 10,
+                    fontWeight: 600,
+                  }}
+                />
+              )}
+              {medianLineValue !== null && medianLineDisplay && (
+                <ReferenceLine
+                  yAxisId="left"
+                  y={medianLineValue}
+                  stroke={medianLineColor}
+                  strokeDasharray="6 3"
+                  strokeWidth={1.5}
+                  ifOverflow="extendDomain"
+                  label={{
+                    value: medianLineDisplay,
+                    position: 'insideTopRight',
+                    fill: medianLineColor,
+                    fontSize: 10,
+                    fontWeight: 600,
+                  }}
+                />
+              )}
               <Line
                 yAxisId="pareto"
                 type="monotone"
@@ -2816,6 +3027,26 @@ export function VisualCard({
             data={chartData}
             margin={{ top: showDataLabels ? 20 : 10, right: 12, left: 4, bottom: 20 }}
           >
+            {useGradientFill && (
+              <defs>
+                <linearGradient
+                  id={`col_grad_${safeVisualGradId}`}
+                  x1="0"
+                  y1="0"
+                  x2="0"
+                  y2="1"
+                >
+                  {columnGradientStops.map((s) => (
+                    <stop
+                      key={s.offset}
+                      offset={s.offset}
+                      stopColor={palette.primary}
+                      stopOpacity={s.opacity}
+                    />
+                  ))}
+                </linearGradient>
+              </defs>
+            )}
             <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={gridStroke} />
             <XAxis
               dataKey="label"
@@ -2849,7 +3080,7 @@ export function VisualCard({
             <Bar
               dataKey="value"
               stackId={showStackedRemainder ? 'cross' : undefined}
-              radius={showStackedRemainder ? [0, 0, 0, 0] : [4, 4, 0, 0]}
+              radius={showStackedRemainder ? [0, 0, 0, 0] : barRadiusVertical}
               maxBarSize={48}
               isAnimationActive={false}
               className={canHighlightOnClick ? 'cursor-pointer' : undefined}
@@ -2862,7 +3093,7 @@ export function VisualCard({
               {chartData.map((entry, idx) => (
                 <Cell
                   key={entry.key}
-                  fill={palette.primary}
+                  fill={useGradientFill ? `url(#col_grad_${safeVisualGradId})` : palette.primary}
                   fillOpacity={entry.isHighlighted ? 1 : 0.22}
                   className={shouldAnimateChart ? 'animate-chart-bar-y' : undefined}
                   style={getStaggerStyle(idx, shouldAnimateChart)}
@@ -2882,7 +3113,7 @@ export function VisualCard({
               <Bar
                 dataKey="remainderValue"
                 stackId="cross"
-                radius={[4, 4, 0, 0]}
+                radius={barRadiusVertical}
                 maxBarSize={48}
                 isAnimationActive={false}
                 className={canHighlightOnClick ? 'cursor-pointer' : undefined}
@@ -2935,6 +3166,38 @@ export function VisualCard({
                 }}
               />
             )}
+            {averageLineValue !== null && averageLineDisplay && (
+              <ReferenceLine
+                y={averageLineValue}
+                stroke={averageLineColor}
+                strokeDasharray="4 4"
+                strokeWidth={1.5}
+                ifOverflow="extendDomain"
+                label={{
+                  value: averageLineDisplay,
+                  position: 'insideBottomLeft',
+                  fill: averageLineColor,
+                  fontSize: 10,
+                  fontWeight: 600,
+                }}
+              />
+            )}
+            {medianLineValue !== null && medianLineDisplay && (
+              <ReferenceLine
+                y={medianLineValue}
+                stroke={medianLineColor}
+                strokeDasharray="6 3"
+                strokeWidth={1.5}
+                ifOverflow="extendDomain"
+                label={{
+                  value: medianLineDisplay,
+                  position: 'insideTopRight',
+                  fill: medianLineColor,
+                  fontSize: 10,
+                  fontWeight: 600,
+                }}
+              />
+            )}
           </BarChart>
         </ResponsiveContainer>
       );
@@ -2952,6 +3215,26 @@ export function VisualCard({
             layout="vertical"
             margin={{ top: 6, right: showDataLabels ? 52 : 16, left: 6, bottom: 6 }}
           >
+            {useGradientFill && (
+              <defs>
+                <linearGradient
+                  id={`bar_grad_${safeVisualGradId}`}
+                  x1="0"
+                  y1="0"
+                  x2="1"
+                  y2="0"
+                >
+                  {barGradientStops.map((s) => (
+                    <stop
+                      key={s.offset}
+                      offset={s.offset}
+                      stopColor={palette.primary}
+                      stopOpacity={s.opacity}
+                    />
+                  ))}
+                </linearGradient>
+              </defs>
+            )}
             <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke={gridStroke} />
             <XAxis
               type="number"
@@ -2984,7 +3267,7 @@ export function VisualCard({
             <Bar
               dataKey="value"
               stackId={showStackedRemainder ? 'cross' : undefined}
-              radius={showStackedRemainder ? [0, 0, 0, 0] : [0, 4, 4, 0]}
+              radius={showStackedRemainder ? [0, 0, 0, 0] : barRadiusHorizontal}
               maxBarSize={26}
               isAnimationActive={false}
               className={canHighlightOnClick ? 'cursor-pointer' : undefined}
@@ -2997,7 +3280,7 @@ export function VisualCard({
               {slicedBarData.map((entry, idx) => (
                 <Cell
                   key={entry.key}
-                  fill={palette.primary}
+                  fill={useGradientFill ? `url(#bar_grad_${safeVisualGradId})` : palette.primary}
                   fillOpacity={entry.isHighlighted ? 1 : 0.22}
                   className={shouldAnimateChart ? 'animate-chart-bar-x' : undefined}
                   style={getStaggerStyle(idx, shouldAnimateChart)}
@@ -3017,7 +3300,7 @@ export function VisualCard({
               <Bar
                 dataKey="remainderValue"
                 stackId="cross"
-                radius={[0, 4, 4, 0]}
+                radius={barRadiusHorizontal}
                 maxBarSize={26}
                 isAnimationActive={false}
                 className={canHighlightOnClick ? 'cursor-pointer' : undefined}
@@ -3065,6 +3348,38 @@ export function VisualCard({
                   value: customTargetDisplay,
                   position: 'insideBottomRight',
                   fill: customTargetColor,
+                  fontSize: 10,
+                  fontWeight: 600,
+                }}
+              />
+            )}
+            {averageLineValue !== null && averageLineDisplay && (
+              <ReferenceLine
+                x={averageLineValue}
+                stroke={averageLineColor}
+                strokeDasharray="4 4"
+                strokeWidth={1.5}
+                ifOverflow="extendDomain"
+                label={{
+                  value: averageLineDisplay,
+                  position: 'insideTopRight',
+                  fill: averageLineColor,
+                  fontSize: 10,
+                  fontWeight: 600,
+                }}
+              />
+            )}
+            {medianLineValue !== null && medianLineDisplay && (
+              <ReferenceLine
+                x={medianLineValue}
+                stroke={medianLineColor}
+                strokeDasharray="6 3"
+                strokeWidth={1.5}
+                ifOverflow="extendDomain"
+                label={{
+                  value: medianLineDisplay,
+                  position: 'insideBottomLeft',
+                  fill: medianLineColor,
                   fontSize: 10,
                   fontWeight: 600,
                 }}
@@ -3447,7 +3762,7 @@ export function VisualCard({
                 )}
                 {hasCrossHighlight && (
                   <Line
-                    type={showTrendLine ? 'monotone' : 'linear'}
+                    type={resolvedLineCurve}
                     dataKey="baselineValue"
                     stroke={palette.primary}
                     strokeOpacity={0.22}
@@ -3487,30 +3802,32 @@ export function VisualCard({
                     className="pointer-events-none"
                   />
                 ))}
-                {visual.showAreaFill && (
+                {(visual.showAreaFill || useGradientFill) && (
                   <defs>
                     <linearGradient
-                      id={`line_area_grad_${visual.id.replace(/[^a-zA-Z0-9_-]/g, '_')}`}
+                      id={`line_area_grad_${safeVisualGradId}`}
                       x1="0"
                       y1="0"
                       x2="0"
                       y2="1"
                     >
-                      <stop
-                        offset="5%"
-                        stopColor={palette.primary}
-                        stopOpacity={isDark ? 0.34 : 0.26}
-                      />
-                      <stop offset="95%" stopColor={palette.primary} stopOpacity={0.02} />
+                      {areaGradientStops.map((s) => (
+                        <stop
+                          key={s.offset}
+                          offset={s.offset}
+                          stopColor={palette.primary}
+                          stopOpacity={s.opacity}
+                        />
+                      ))}
                     </linearGradient>
                   </defs>
                 )}
-                {visual.showAreaFill && (
+                {(visual.showAreaFill || useGradientFill) && (
                   <Area
-                    type={showTrendLine ? 'monotone' : 'linear'}
+                    type={resolvedLineCurve}
                     dataKey="highlightValue"
                     stroke="none"
-                    fill={`url(#line_area_grad_${visual.id.replace(/[^a-zA-Z0-9_-]/g, '_')})`}
+                    fill={`url(#line_area_grad_${safeVisualGradId})`}
                     fillOpacity={1}
                     connectNulls={false}
                     isAnimationActive={shouldAnimateChart}
@@ -3520,12 +3837,12 @@ export function VisualCard({
                   />
                 )}
                 <Line
-                  type={showTrendLine ? 'monotone' : 'linear'}
+                  type={resolvedLineCurve}
                   name={valueLabel}
                   dataKey="highlightValue"
                   connectNulls={false}
                   stroke={palette.primary}
-                  strokeWidth={2.25}
+                  strokeWidth={resolvedLineStrokeWidth}
                   isAnimationActive={shouldAnimateChart}
                   animationDuration={420}
                   dot={(dotProps) => {
@@ -3777,6 +4094,38 @@ export function VisualCard({
                     }}
                   />
                 )}
+                {averageLineValue !== null && averageLineDisplay && (
+                  <ReferenceLine
+                    y={averageLineValue}
+                    stroke={averageLineColor}
+                    strokeDasharray="4 4"
+                    strokeWidth={1.5}
+                    ifOverflow="extendDomain"
+                    label={{
+                      value: averageLineDisplay,
+                      position: 'insideBottomLeft',
+                      fill: averageLineColor,
+                      fontSize: 10,
+                      fontWeight: 600,
+                    }}
+                  />
+                )}
+                {medianLineValue !== null && medianLineDisplay && (
+                  <ReferenceLine
+                    y={medianLineValue}
+                    stroke={medianLineColor}
+                    strokeDasharray="6 3"
+                    strokeWidth={1.5}
+                    ifOverflow="extendDomain"
+                    label={{
+                      value: medianLineDisplay,
+                      position: 'insideTopRight',
+                      fill: medianLineColor,
+                      fontSize: 10,
+                      fontWeight: 600,
+                    }}
+                  />
+                )}
               </ComposedChart>
             </ResponsiveContainer>
           </div>
@@ -3789,9 +4138,17 @@ export function VisualCard({
       const pieDataKey = hasCrossHighlight && hasSameFieldHighlight ? 'baselineValue' : 'value';
       const showPiePercentLabels = Boolean(visual.showPiePercentLabels);
       const showPieLabels = showDataLabels || showPiePercentLabels;
+      const showDonutCenter = Boolean(visual.donut) && Boolean(visual.showDonutCenterTotal);
+      const donutCenterValue = showDonutCenter
+        ? computeDonutCenterTotal(
+            pieData.map((d) => ({
+              value: pieDataKey === 'baselineValue' ? d.baselineValue : d.value,
+            }))
+          )
+        : 0;
       return (
         <div className="flex h-full flex-col sm:flex-row">
-          <div className="min-h-0 flex-1">
+          <div className="relative min-h-0 flex-1">
             <ResponsiveContainer width="100%" height="100%">
               <PieChart key={chartMotionKey}>
                 <Tooltip
@@ -3860,37 +4217,49 @@ export function VisualCard({
                 </Pie>
               </PieChart>
             </ResponsiveContainer>
+            {showDonutCenter && (
+              <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center px-4 text-center">
+                <span className="text-[10px] font-medium tracking-wide text-slate-400 uppercase dark:text-slate-500">
+                  Total
+                </span>
+                <span className="font-display text-base font-bold text-slate-900 tabular-nums sm:text-lg dark:text-slate-100">
+                  {formatMetricValue(donutCenterValue, visual.aggregation, true, activeColumnFormat)}
+                </span>
+              </div>
+            )}
           </div>
-          <ul
-            className="scrollbar-thin flex max-h-24 shrink-0 flex-wrap gap-x-3 gap-y-1 overflow-y-auto px-3 pb-2 sm:max-h-full sm:w-40 sm:flex-col sm:justify-center sm:py-2"
-            role="list"
-          >
-            {pieData.map((entry, idx) => {
-              const sliceColor = palette.colors[idx % palette.colors.length];
-              return (
-                <li key={entry.key}>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleItemClick(entry.key, e);
-                    }}
-                    className={`flex w-full items-center gap-2 rounded px-1 py-0.5 text-left text-xs transition-opacity hover:bg-slate-100 dark:hover:bg-slate-800 ${
-                      entry.isHighlighted ? 'opacity-100 font-medium' : 'opacity-35'
-                    }`}
-                  >
-                    <span
-                      className="h-2.5 w-2.5 shrink-0 rounded-sm"
-                      style={{ backgroundColor: sliceColor }}
-                    />
-                    <span className="truncate text-slate-700 dark:text-slate-300">
-                      {entry.label}
-                    </span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
+          {(visual.showPieLegend ?? true) && (
+            <ul
+              className="scrollbar-thin flex max-h-24 shrink-0 flex-wrap gap-x-3 gap-y-1 overflow-y-auto px-3 pb-2 sm:max-h-full sm:w-40 sm:flex-col sm:justify-center sm:py-2"
+              role="list"
+            >
+              {pieData.map((entry, idx) => {
+                const sliceColor = palette.colors[idx % palette.colors.length];
+                return (
+                  <li key={entry.key}>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleItemClick(entry.key, e);
+                      }}
+                      className={`flex w-full items-center gap-2 rounded px-1 py-0.5 text-left text-xs transition-opacity hover:bg-slate-100 dark:hover:bg-slate-800 ${
+                        entry.isHighlighted ? 'opacity-100 font-medium' : 'opacity-35'
+                      }`}
+                    >
+                      <span
+                        className="h-2.5 w-2.5 shrink-0 rounded-sm"
+                        style={{ backgroundColor: sliceColor }}
+                      />
+                      <span className="truncate text-slate-700 dark:text-slate-300">
+                        {entry.label}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
         </div>
       );
     }
@@ -3898,6 +4267,10 @@ export function VisualCard({
     if (visual.type === 'table') {
       const useCondFmt = Boolean(visual.tableConditionalFormatting);
       const showTableTotals = visual.showTableTotals ?? true;
+      const showTableSearch = visual.showTableSearch ?? true;
+      const showTableRank = Boolean(visual.showTableRank);
+      const showTableShare = visual.showTableShare ?? true;
+      const showTableDataBars = Boolean(visual.showTableDataBars);
       const tableSummary = computeTableSummaryTotal(
         displayedTableData,
         visual.aggregation,
@@ -3934,7 +4307,7 @@ export function VisualCard({
 
       return (
         <div className="flex h-full flex-col">
-          {baseTableData.length > 0 && (
+          {showTableSearch && baseTableData.length > 0 && (
             <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-100 px-3 py-1.5 dark:border-slate-800">
               <div className="relative min-w-0 flex-1">
                 <Search
@@ -3992,6 +4365,11 @@ export function VisualCard({
             <table className="w-full border-collapse text-left text-xs">
               <thead className="sticky top-0 z-10 border-b border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-800/95">
                 <tr>
+                  {showTableRank && (
+                    <th className="w-10 px-2.5 py-2 text-right font-medium text-slate-500 dark:text-slate-400">
+                      #
+                    </th>
+                  )}
                   <th
                     aria-sort={getAriaSort('label')}
                     className="px-3 py-2 font-medium text-slate-600 dark:text-slate-300"
@@ -4024,29 +4402,31 @@ export function VisualCard({
                       <span>{valueLabel}</span>
                     </button>
                   </th>
-                  <th
-                    aria-sort={getAriaSort('share')}
-                    className="px-3 py-2 text-right font-medium text-slate-600 dark:text-slate-300"
-                  >
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleTableHeaderSort('share');
-                      }}
-                      className="group/th inline-flex items-center justify-end gap-1 transition-colors hover:text-slate-900 dark:hover:text-white"
+                  {showTableShare && (
+                    <th
+                      aria-sort={getAriaSort('share')}
+                      className="px-3 py-2 text-right font-medium text-slate-600 dark:text-slate-300"
                     >
-                      {renderSortIcon('share')}
-                      <span>Share</span>
-                    </button>
-                  </th>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleTableHeaderSort('share');
+                        }}
+                        className="group/th inline-flex items-center justify-end gap-1 transition-colors hover:text-slate-900 dark:hover:text-white"
+                      >
+                        {renderSortIcon('share')}
+                        <span>Share</span>
+                      </button>
+                    </th>
+                  )}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {displayedTableData.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={3}
+                      colSpan={2 + (showTableRank ? 1 : 0) + (showTableShare ? 1 : 0)}
                       className="px-3 py-6 text-center text-xs text-slate-500 dark:text-slate-400"
                     >
                       <span>No rows match &ldquo;{tableSearch.trim()}&rdquo;</span>
@@ -4065,7 +4445,7 @@ export function VisualCard({
                     </td>
                   </tr>
                 ) : (
-                  displayedTableData.map((item) => {
+                  displayedTableData.map((item, rowIndex) => {
                     const isRowSelected = selectedKeys.has(item.key);
                     const dimmed = !item.isHighlighted;
                     const pct =
@@ -4095,38 +4475,58 @@ export function VisualCard({
                               : 'hover:bg-slate-50 dark:hover:bg-slate-800/60'
                         } ${dimmed ? 'opacity-35' : 'opacity-100'}`}
                       >
+                        {showTableRank && (
+                          <td className="w-10 px-2.5 py-2 text-right font-mono text-[11px] text-slate-400 tabular-nums dark:text-slate-500">
+                            #{rowIndex + 1}
+                          </td>
+                        )}
                         <td className="max-w-[180px] truncate px-3 py-2 text-slate-800 dark:text-slate-200">
                           {item.label}
                         </td>
                         <td
                           style={heatTint ? { backgroundColor: heatTint } : undefined}
-                          className="px-3 py-2 text-right font-mono tabular-nums text-slate-900 dark:text-slate-100"
+                          className="relative px-3 py-2 text-right font-mono tabular-nums text-slate-900 dark:text-slate-100"
                         >
-                          {formatMetricValue(
-                            item.value,
-                            visual.aggregation,
-                            false,
-                            activeColumnFormat
+                          {showTableDataBars && (
+                            <span
+                              aria-hidden="true"
+                              className="pointer-events-none absolute inset-y-1 right-1 rounded-xs"
+                              style={{
+                                width: `calc(${computeDataBarWidthPercent(item.value, maxAbsTableValue)}% - 0.5rem)`,
+                                backgroundColor: palette.primary,
+                                opacity: isDark ? 0.28 : 0.16,
+                              }}
+                            />
                           )}
+                          <span className="relative z-10">
+                            {formatMetricValue(
+                              item.value,
+                              visual.aggregation,
+                              false,
+                              activeColumnFormat
+                            )}
+                          </span>
                         </td>
-                        <td className="px-3 py-2 text-right font-mono text-slate-500 tabular-nums dark:text-slate-400">
-                          {useCondFmt ? (
-                            <div className="flex items-center justify-end gap-1.5">
-                              <span className="h-1.5 w-12 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700">
-                                <span
-                                  className="block h-full rounded-full"
-                                  style={{
-                                    width: `${Math.min(100, pct)}%`,
-                                    backgroundColor: palette.primary,
-                                  }}
-                                />
-                              </span>
-                              <span>{pct.toFixed(1)}%</span>
-                            </div>
-                          ) : (
-                            `${pct.toFixed(1)}%`
-                          )}
-                        </td>
+                        {showTableShare && (
+                          <td className="px-3 py-2 text-right font-mono text-slate-500 tabular-nums dark:text-slate-400">
+                            {useCondFmt ? (
+                              <div className="flex items-center justify-end gap-1.5">
+                                <span className="h-1.5 w-12 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700">
+                                  <span
+                                    className="block h-full rounded-full"
+                                    style={{
+                                      width: `${Math.min(100, pct)}%`,
+                                      backgroundColor: palette.primary,
+                                    }}
+                                  />
+                                </span>
+                                <span>{pct.toFixed(1)}%</span>
+                              </div>
+                            ) : (
+                              `${pct.toFixed(1)}%`
+                            )}
+                          </td>
+                        )}
                       </tr>
                     );
                   })
@@ -4135,6 +4535,7 @@ export function VisualCard({
               {showTableTotals && displayedTableData.length > 0 && (
                 <tfoot className="sticky bottom-0 z-10 border-t border-slate-200 bg-slate-50/95 text-xs font-semibold backdrop-blur-xs dark:border-slate-700 dark:bg-slate-800/95">
                   <tr>
+                    {showTableRank && <td className="w-10 px-2.5 py-2" aria-hidden="true" />}
                     <td className="px-3 py-2 text-slate-700 dark:text-slate-200">
                       {tableSummary.label}{' '}
                       <span className="font-normal text-[11px] text-slate-400 tabular-nums dark:text-slate-500">
@@ -4149,9 +4550,11 @@ export function VisualCard({
                         activeColumnFormat
                       )}
                     </td>
-                    <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                      {tableSummary.showTotalShare ? '100.0%' : '—'}
-                    </td>
+                    {showTableShare && (
+                      <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                        {tableSummary.showTotalShare ? '100.0%' : '—'}
+                      </td>
+                    )}
                   </tr>
                 </tfoot>
               )}
@@ -4575,6 +4978,13 @@ export function VisualCard({
         } as React.CSSProperties
       }
     >
+      {visual.showCardAccent && (
+        <div
+          aria-hidden="true"
+          className="h-[3px] w-full shrink-0 rounded-t-xl"
+          style={{ backgroundColor: palette.primary }}
+        />
+      )}
       {/* Visual header (drag handle + editable title + actions) */}
       <div
         draggable={!editingTitle && !isReadOnly && !isFocused}
@@ -4921,6 +5331,76 @@ export function VisualCard({
                                 className="flex w-full items-center truncate py-1 pl-8 pr-3 text-left text-xs text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-700/70 dark:hover:text-white"
                               >
                                 <span className="truncate">{pg.name}</span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                    {(
+                      [
+                        'column',
+                        'bar',
+                        'line',
+                        'pie',
+                        'funnel',
+                        'treemap',
+                        'table',
+                      ] as VisualConfig['type'][]
+                    ).includes(visual.type) && (
+                      <div>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          aria-expanded={cardMenuPageAction === 'type'}
+                          onClick={() =>
+                            setCardMenuPageAction((prev) => (prev === 'type' ? null : 'type'))
+                          }
+                          className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-xs text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                        >
+                          <span className="flex items-center gap-2">
+                            <Table2 className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
+                            Switch chart type
+                          </span>
+                          <ChevronRight
+                            className={`h-3.5 w-3.5 text-slate-400 transition-transform ${
+                              cardMenuPageAction === 'type' ? 'rotate-90' : ''
+                            }`}
+                          />
+                        </button>
+                        {cardMenuPageAction === 'type' && (
+                          <div className="bg-slate-50/80 py-1 dark:bg-slate-800/60">
+                            {(
+                              [
+                                { id: 'column', label: 'Column' },
+                                { id: 'bar', label: 'Bar' },
+                                { id: 'line', label: 'Line' },
+                                { id: 'pie', label: 'Pie / Donut' },
+                                { id: 'funnel', label: 'Funnel' },
+                                { id: 'treemap', label: 'Treemap' },
+                                { id: 'table', label: 'Table' },
+                              ] as Array<{ id: VisualConfig['type']; label: string }>
+                            ).map((opt) => (
+                              <button
+                                key={`switch-${opt.id}`}
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  setCardMenuOpen(false);
+                                  if (opt.id === visual.type) return;
+                                  onUpdate(visual.id, {
+                                    type: opt.id,
+                                    ...(opt.id === 'pie' ? { donut: visual.donut ?? true } : {}),
+                                  });
+                                }}
+                                className={`flex w-full items-center justify-between py-1 pl-8 pr-3 text-left text-xs hover:bg-slate-100 dark:hover:bg-slate-700/70 ${
+                                  opt.id === visual.type
+                                    ? 'font-semibold text-blue-600 dark:text-blue-400'
+                                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+                                }`}
+                              >
+                                <span>{opt.label}</span>
+                                {opt.id === visual.type && <Check className="h-3 w-3" />}
                               </button>
                             ))}
                           </div>

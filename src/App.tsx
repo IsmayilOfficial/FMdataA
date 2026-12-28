@@ -97,10 +97,12 @@ import {
   replayCleaningPipeline,
 } from './utils/dataModeling';
 import {
+  buildPageMarkdownSummary,
   exportCanvasPdf,
   exportCanvasPng,
   exportFilteredCsv,
   exportFilteredXlsx,
+  exportPageMarkdownSummary,
   exportReportJson,
   exportReportPptx,
   importReportJson,
@@ -2991,6 +2993,94 @@ export default function App() {
     exportFilteredCsv(activeColumns, filteredRowsList, activeDatasetName);
   };
 
+  const buildActivePageMarkdownParams = () => {
+    const formats = report.columnFormats ?? {};
+    const filterLabels = activePageFilters.map((f) => {
+      const op = f.exclude ? '≠' : '=';
+      if (f.values.length > 0) return `${f.field} ${op} ${f.values.join(', ')}`;
+      if (f.numericRange) return `${f.field} in [${f.numericRange.min}, ${f.numericRange.max}]`;
+      if (f.dateRange) return `${f.field} from ${f.dateRange.start} to ${f.dateRange.end}`;
+      return f.field;
+    });
+    const visuals = activePage.visuals
+      .filter((v) => v.type !== 'slicer')
+      .map((v) => {
+        const agg = computeVisualAggregation(
+          activeRows,
+          activeColumns,
+          v,
+          activePageFilters,
+          slicerVisualIds,
+          activeMeasures
+        );
+        const colFmt = v.numberFormatOverride ?? formats[v.valueField];
+        if (v.type === 'kpi' || v.type === 'gauge') {
+          return {
+            title: v.title,
+            subtitle: v.subtitle,
+            type: v.type,
+            kpiValue: formatMetricValue(agg.kpiResult.value, v.aggregation, false, colFmt),
+            note: v.note,
+          };
+        }
+        return {
+          title: v.title,
+          subtitle: v.subtitle,
+          type: v.type,
+          rows: agg.chartData.slice(0, 12).map((d) => ({
+            label: d.label,
+            value: formatMetricValue(d.value, v.aggregation, false, colFmt),
+          })),
+          note: v.note,
+        };
+      });
+
+    return {
+      reportTitle: report.reportTitle,
+      reportSubtitle: report.reportSubtitle,
+      pageName: activePage.name,
+      datasetName: activeDatasetName,
+      totalRowCount: activeRows.length,
+      filteredRowCount: filteredRowsList.length,
+      filterLabels,
+      speakerNotes: activePage.speakerNotes,
+      visuals,
+    };
+  };
+
+  const handleExportMarkdown = () => {
+    if (!hasData) return;
+    exportPageMarkdownSummary(buildActivePageMarkdownParams());
+  };
+
+  const handleCopyMarkdown = async () => {
+    if (!hasData) return;
+    const markdown = buildPageMarkdownSummary({
+      ...buildActivePageMarkdownParams(),
+      generatedDate: new Date().toLocaleDateString(),
+    });
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(markdown);
+        return;
+      }
+    } catch {
+      // Fallback below when Clipboard API is blocked inside iframes
+    }
+    const ta = document.createElement('textarea');
+    ta.value = markdown;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try {
+      document.execCommand('copy');
+    } finally {
+      document.body.removeChild(ta);
+    }
+  };
+
   const handleExportXlsx = async () => {
     if (!hasData || filteredRowsList.length === 0) return;
     setErrorMessage(null);
@@ -3592,6 +3682,8 @@ export default function App() {
         onExportPptx={handleExportPptx}
         onExportPng={handleExportPng}
         onExportPdf={handleExportPdf}
+        onExportMarkdown={handleExportMarkdown}
+        onCopyMarkdown={handleCopyMarkdown}
         onExportJson={() => exportReportJson(report)}
         onImportJsonClick={() => jsonFileInputRef.current?.click()}
         onOpenWorkspaceClick={() => setWorkspaceModalOpen(true)}

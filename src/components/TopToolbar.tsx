@@ -74,6 +74,8 @@ interface TopToolbarProps {
   onExportPptx?: () => void;
   onExportPng: () => void;
   onExportPdf: () => void;
+  onExportMarkdown?: () => void;
+  onCopyMarkdown?: () => void;
   onExportJson: () => void;
   onImportJsonClick: () => void;
   onOpenWorkspaceClick?: () => void;
@@ -114,6 +116,8 @@ export function TopToolbar({
   onExportPptx,
   onExportPng,
   onExportPdf,
+  onExportMarkdown,
+  onCopyMarkdown,
   onExportJson,
   onImportJsonClick,
   onOpenWorkspaceClick,
@@ -670,6 +674,34 @@ export function TopToolbar({
                     <Download className="h-3.5 w-3.5 text-slate-400" />
                     {t('Export page as PDF', 'Səhifəni PDF kimi')}
                   </button>
+                  {onExportMarkdown && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setOpenMenu(null);
+                        onExportMarkdown();
+                      }}
+                      className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                    >
+                      <Download className="h-3.5 w-3.5 text-slate-400" />
+                      {t('Export summary (.md)', 'Xülasəni ixrac et (.md)')}
+                    </button>
+                  )}
+                  {onCopyMarkdown && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setOpenMenu(null);
+                        onCopyMarkdown();
+                      }}
+                      className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                    >
+                      <Check className="h-3.5 w-3.5 text-slate-400" />
+                      {t('Copy summary (Markdown)', 'Xülasəni kopyala (Markdown)')}
+                    </button>
+                  )}
                   <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
                 </>
               )}
