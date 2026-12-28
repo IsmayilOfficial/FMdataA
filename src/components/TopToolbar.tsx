@@ -81,6 +81,8 @@ interface TopToolbarProps {
   onOpenWorkspaceClick?: () => void;
   onOpenCommandPalette?: () => void;
   onOpenPresentationMode?: () => void;
+  isSettingsPanelOpen?: boolean;
+  onToggleSettingsPanel?: () => void;
 }
 
 type OpenMenu = 'data' | 'layout' | 'export' | 'palette' | null;
@@ -123,6 +125,8 @@ export function TopToolbar({
   onOpenWorkspaceClick,
   onOpenCommandPalette,
   onOpenPresentationMode,
+  isSettingsPanelOpen = false,
+  onToggleSettingsPanel,
 }: TopToolbarProps) {
   const [openMenu, setOpenMenu] = useState<OpenMenu>(null);
   const dataMenuRef = useRef<HTMLDivElement>(null);
@@ -494,6 +498,25 @@ export function TopToolbar({
                   >
                     <LayoutGrid className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
                     <span>{t('Auto-layout visuals', 'Vizual elementləri düz')}</span>
+                  </button>
+                )}
+
+                {!isReadOnly && hasData && onToggleSettingsPanel && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onToggleSettingsPanel();
+                    }}
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                  >
+                    <LayoutDashboard className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
+                    <span>
+                      {isSettingsPanelOpen
+                        ? t('Hide visualizations & format panel', 'Vizual və format panelini gizlət')
+                        : t('Visualizations & number format', 'Vizuallar və rəqəm formatı')}
+                    </span>
                   </button>
                 )}
 

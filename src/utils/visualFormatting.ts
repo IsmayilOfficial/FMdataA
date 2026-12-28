@@ -2,9 +2,11 @@ import {
   type AggregationType,
   type BarCornerStyle,
   type ColumnNumberFormat,
+  type DonutThickness,
   type KpiThresholdsConfig,
   type LineCurveType,
   type LineStrokeWeight,
+  type ScatterDotSize,
   type StackedDisplayMode,
   type StackedSeriesDatum,
   type ValueTransformMode,
@@ -593,6 +595,24 @@ export function computeGradientStops(
         { offset: '55%', opacity: 0.88 },
         { offset: '100%', opacity: 0.58 },
       ];
+}
+
+/**
+ * Resolves the SVG circle radius in pixels for scatter plot data points.
+ */
+export function resolveScatterDotRadius(size: ScatterDotSize | undefined): number {
+  if (size === 'small') return 3.5;
+  if (size === 'large') return 8;
+  return 5.5;
+}
+
+/**
+ * Resolves the Recharts Pie innerRadius percentage string for donut thickness presets.
+ */
+export function resolveDonutInnerRadius(thickness: DonutThickness | undefined): string {
+  if (thickness === 'thin') return '68%';
+  if (thickness === 'bold') return '36%';
+  return '52%';
 }
 
 

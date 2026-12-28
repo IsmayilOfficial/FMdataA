@@ -90,8 +90,10 @@ import {
   formatTreemapShareLabel,
   normalizeStackedColumnRows,
   resolveBarCornerRadius,
+  resolveDonutInnerRadius,
   resolveLineCurveType,
   resolveLineStrokeWidth,
+  resolveScatterDotRadius,
   resolveVisualColumnFormat,
   sanitizeGradientId,
   truncateScatterPointLabel,
@@ -1278,15 +1280,17 @@ export function VisualCard({
               : '#e11d48'
         : palette.primary;
 
+      const isKpiCentered = visual.kpiAlignment === 'center';
+
       return (
         <div className="flex h-full flex-col justify-between gap-1 px-4 py-2.5">
-          <div>
+          <div className={isKpiCentered ? 'text-center' : ''}>
             <p className="truncate text-xs text-slate-500 dark:text-slate-400">
               {activeMeasure
                 ? activeMeasure.name
                 : `${AGGREGATION_LABELS[visual.aggregation]} of ${effectiveValueField || 'rows'}`}
             </p>
-            <div className="mt-1 flex flex-wrap items-baseline gap-2">
+            <div className={`mt-1 flex flex-wrap items-baseline gap-2 ${isKpiCentered ? 'justify-center' : ''}`}>
               <p
                 className="font-display text-2xl font-bold tracking-tight tabular-nums sm:text-3xl"
                 style={{ color: kpiValueColor }}
@@ -1383,7 +1387,7 @@ export function VisualCard({
             </div>
           )}
 
-          <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
+          <div className={`flex items-center gap-2 text-[11px] text-slate-500 tabular-nums dark:text-slate-400 ${isKpiCentered ? 'justify-center text-center' : 'justify-between'}`}>
             <span className="truncate">
               Based on {displayKpiCount.toLocaleString()}{' '}
               {hasCrossHighlight && baselineKpiResult.count !== kpiResult.count
@@ -2363,6 +2367,7 @@ export function VisualCard({
         ? computeScatterQuadrantMeans(scatterData)
         : null;
       const quadrantLineColor = isDark ? '#94a3b8' : '#64748b';
+      const scatterDotRadius = resolveScatterDotRadius(visual.scatterDotSize);
 
       return (
         <ResponsiveContainer width="100%" height="100%">
@@ -2471,6 +2476,31 @@ export function VisualCard({
               data={scatterData}
               isAnimationActive={false}
               className={canHighlightOnClick ? 'cursor-pointer' : undefined}
+              shape={(dotProps: unknown) => {
+                const { cx, cy, fill, fillOpacity } = (dotProps ?? {}) as {
+                  cx?: number;
+                  cy?: number;
+                  fill?: string;
+                  fillOpacity?: number;
+                };
+                if (
+                  typeof cx !== 'number' ||
+                  typeof cy !== 'number' ||
+                  !Number.isFinite(cx) ||
+                  !Number.isFinite(cy)
+                ) {
+                  return <g />;
+                }
+                return (
+                  <circle
+                    cx={cx}
+                    cy={cy}
+                    r={scatterDotRadius}
+                    fill={fill}
+                    fillOpacity={fillOpacity ?? 0.85}
+                  />
+                );
+              }}
               onClick={(node, index, e) => {
                 e?.stopPropagation?.();
                 const pt =
@@ -2493,7 +2523,7 @@ export function VisualCard({
                 <LabelList
                   dataKey="label"
                   position="top"
-                  offset={6}
+                  offset={Math.round(scatterDotRadius + 3)}
                   fill={axisTickColor}
                   fontSize={10}
                   formatter={(v: unknown) => truncateScatterPointLabel(v, 14)}
@@ -4166,7 +4196,7 @@ export function VisualCard({
                   nameKey="label"
                   cx="50%"
                   cy="50%"
-                  innerRadius={visual.donut ? '52%' : 0}
+                  innerRadius={visual.donut ? resolveDonutInnerRadius(visual.donutThickness) : 0}
                   outerRadius={showPieLabels ? '72%' : '82%'}
                   paddingAngle={visual.donut ? 2 : 1}
                   isAnimationActive={false}
@@ -4271,6 +4301,9 @@ export function VisualCard({
       const showTableRank = Boolean(visual.showTableRank);
       const showTableShare = visual.showTableShare ?? true;
       const showTableDataBars = Boolean(visual.showTableDataBars);
+      const isCompactTable = visual.tableDensity === 'compact';
+      const cellPadClass = isCompactTable ? 'px-2.5 py-1' : 'px-3 py-2';
+      const rankPadClass = isCompactTable ? 'w-8 px-2 py-1' : 'w-10 px-2.5 py-2';
       const tableSummary = computeTableSummaryTotal(
         displayedTableData,
         visual.aggregation,
@@ -4362,17 +4395,17 @@ export function VisualCard({
             </div>
           )}
           <div className="scrollbar-thin min-h-0 flex-1 overflow-auto">
-            <table className="w-full border-collapse text-left text-xs">
+            <table className={`w-full border-collapse text-left ${isCompactTable ? 'text-[11px]' : 'text-xs'}`}>
               <thead className="sticky top-0 z-10 border-b border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-800/95">
                 <tr>
                   {showTableRank && (
-                    <th className="w-10 px-2.5 py-2 text-right font-medium text-slate-500 dark:text-slate-400">
+                    <th className={`${rankPadClass} text-right font-medium text-slate-500 dark:text-slate-400`}>
                       #
                     </th>
                   )}
                   <th
                     aria-sort={getAriaSort('label')}
-                    className="px-3 py-2 font-medium text-slate-600 dark:text-slate-300"
+                    className={`${cellPadClass} font-medium text-slate-600 dark:text-slate-300`}
                   >
                     <button
                       type="button"
@@ -4388,7 +4421,7 @@ export function VisualCard({
                   </th>
                   <th
                     aria-sort={getAriaSort('value')}
-                    className="px-3 py-2 text-right font-medium text-slate-600 dark:text-slate-300"
+                    className={`${cellPadClass} text-right font-medium text-slate-600 dark:text-slate-300`}
                   >
                     <button
                       type="button"
@@ -4405,7 +4438,7 @@ export function VisualCard({
                   {showTableShare && (
                     <th
                       aria-sort={getAriaSort('share')}
-                      className="px-3 py-2 text-right font-medium text-slate-600 dark:text-slate-300"
+                      className={`${cellPadClass} text-right font-medium text-slate-600 dark:text-slate-300`}
                     >
                       <button
                         type="button"
@@ -4472,25 +4505,27 @@ export function VisualCard({
                             ? 'bg-blue-50 font-medium dark:bg-blue-950/60'
                             : hasCrossHighlight && item.isHighlighted
                               ? 'bg-blue-50/50 font-medium hover:bg-blue-50 dark:bg-blue-950/30 dark:hover:bg-blue-950/50'
-                              : 'hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                              : Boolean(visual.showTableZebra) && rowIndex % 2 === 1
+                                ? 'bg-slate-50/85 hover:bg-slate-100/80 dark:bg-slate-800/35 dark:hover:bg-slate-800/60'
+                                : 'hover:bg-slate-50 dark:hover:bg-slate-800/60'
                         } ${dimmed ? 'opacity-35' : 'opacity-100'}`}
                       >
                         {showTableRank && (
-                          <td className="w-10 px-2.5 py-2 text-right font-mono text-[11px] text-slate-400 tabular-nums dark:text-slate-500">
+                          <td className={`${rankPadClass} text-right font-mono text-[11px] text-slate-400 tabular-nums dark:text-slate-500`}>
                             #{rowIndex + 1}
                           </td>
                         )}
-                        <td className="max-w-[180px] truncate px-3 py-2 text-slate-800 dark:text-slate-200">
+                        <td className={`max-w-[180px] truncate ${cellPadClass} text-slate-800 dark:text-slate-200`}>
                           {item.label}
                         </td>
                         <td
                           style={heatTint ? { backgroundColor: heatTint } : undefined}
-                          className="relative px-3 py-2 text-right font-mono tabular-nums text-slate-900 dark:text-slate-100"
+                          className={`relative ${cellPadClass} text-right font-mono tabular-nums text-slate-900 dark:text-slate-100`}
                         >
                           {showTableDataBars && (
                             <span
                               aria-hidden="true"
-                              className="pointer-events-none absolute inset-y-1 right-1 rounded-xs"
+                              className="pointer-events-none absolute inset-y-0.5 right-1 rounded-xs"
                               style={{
                                 width: `calc(${computeDataBarWidthPercent(item.value, maxAbsTableValue)}% - 0.5rem)`,
                                 backgroundColor: palette.primary,
@@ -4508,7 +4543,7 @@ export function VisualCard({
                           </span>
                         </td>
                         {showTableShare && (
-                          <td className="px-3 py-2 text-right font-mono text-slate-500 tabular-nums dark:text-slate-400">
+                          <td className={`${cellPadClass} text-right font-mono text-slate-500 tabular-nums dark:text-slate-400`}>
                             {useCondFmt ? (
                               <div className="flex items-center justify-end gap-1.5">
                                 <span className="h-1.5 w-12 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700">
@@ -4533,16 +4568,20 @@ export function VisualCard({
                 )}
               </tbody>
               {showTableTotals && displayedTableData.length > 0 && (
-                <tfoot className="sticky bottom-0 z-10 border-t border-slate-200 bg-slate-50/95 text-xs font-semibold backdrop-blur-xs dark:border-slate-700 dark:bg-slate-800/95">
+                <tfoot
+                  className={`sticky bottom-0 z-10 border-t border-slate-200 bg-slate-50/95 font-semibold backdrop-blur-xs dark:border-slate-700 dark:bg-slate-800/95 ${
+                    isCompactTable ? 'text-[11px]' : 'text-xs'
+                  }`}
+                >
                   <tr>
-                    {showTableRank && <td className="w-10 px-2.5 py-2" aria-hidden="true" />}
-                    <td className="px-3 py-2 text-slate-700 dark:text-slate-200">
+                    {showTableRank && <td className={rankPadClass} aria-hidden="true" />}
+                    <td className={`${cellPadClass} text-slate-700 dark:text-slate-200`}>
                       {tableSummary.label}{' '}
                       <span className="font-normal text-[11px] text-slate-400 tabular-nums dark:text-slate-500">
                         ({displayedTableData.length})
                       </span>
                     </td>
-                    <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                    <td className={`${cellPadClass} text-right font-mono tabular-nums text-slate-900 dark:text-slate-100`}>
                       {formatMetricValue(
                         tableSummary.value,
                         visual.aggregation,
@@ -4551,7 +4590,7 @@ export function VisualCard({
                       )}
                     </td>
                     {showTableShare && (
-                      <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                      <td className={`${cellPadClass} text-right font-mono tabular-nums text-slate-500 dark:text-slate-400`}>
                         {tableSummary.showTotalShare ? '100.0%' : '—'}
                       </td>
                     )}
@@ -5003,10 +5042,12 @@ export function VisualCard({
       >
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
           {!isReadOnly && !isFocused && (
-            <GripVertical
-              className="h-4 w-4 shrink-0 text-slate-300 transition-colors group-hover:text-slate-500 dark:text-slate-600 dark:group-hover:text-slate-400"
-              aria-hidden="true"
-            />
+            <span data-export-hide="true" className="inline-flex shrink-0">
+              <GripVertical
+                className="h-4 w-4 shrink-0 text-slate-300 transition-colors group-hover:text-slate-500 dark:text-slate-600 dark:group-hover:text-slate-400"
+                aria-hidden="true"
+              />
+            </span>
           )}
           <div className="min-w-0 flex-1">
             {editingTitle && !isReadOnly ? (
@@ -5054,7 +5095,7 @@ export function VisualCard({
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1">
+        <div data-export-hide="true" className="flex shrink-0 items-center gap-1">
           {matchingGoal && goalTargetLabel && (
             <span
               title={`Active Goal target — ${goalTargetLabel}`}
@@ -5086,91 +5127,32 @@ export function VisualCard({
               Clear ({selectedKeys.size})
             </button>
           )}
-          {(!isReadOnly || Boolean(visual.note?.trim())) && (
+          {Boolean(visual.note?.trim()) && (
             <button
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
                 onSelect(visual.id);
-                if (visual.note?.trim()) {
-                  if (editingNote) {
-                    setEditingNote(false);
-                  } else {
-                    onUpdate(visual.id, { noteCollapsed: !visual.noteCollapsed });
-                  }
-                } else if (!isReadOnly) {
-                  setNoteDraft('');
-                  setEditingNote((prev) => !prev);
+                if (editingNote) {
+                  setEditingNote(false);
+                } else {
+                  onUpdate(visual.id, { noteCollapsed: !visual.noteCollapsed });
                 }
               }}
               aria-label={
-                visual.note?.trim()
-                  ? visual.noteCollapsed
-                    ? `Show commentary note for ${visual.title}`
-                    : `Collapse commentary note for ${visual.title}`
-                  : `Add commentary note to ${visual.title}`
+                visual.noteCollapsed
+                  ? `Show commentary note for ${visual.title}`
+                  : `Collapse commentary note for ${visual.title}`
               }
-              aria-expanded={
-                visual.note?.trim() ? !visual.noteCollapsed : editingNote
-              }
-              title={
-                visual.note?.trim()
-                  ? visual.noteCollapsed
-                    ? 'Show commentary note'
-                    : 'Collapse commentary note'
-                  : 'Add commentary note'
-              }
+              aria-expanded={!visual.noteCollapsed}
+              title={visual.noteCollapsed ? 'Show commentary note' : 'Collapse commentary note'}
               className={`rounded p-1 transition-opacity focus-visible:opacity-100 ${
-                visual.note?.trim()
-                  ? !visual.noteCollapsed
-                    ? 'bg-amber-50 text-amber-600 opacity-100 hover:bg-amber-100 dark:bg-amber-950/60 dark:text-amber-300 dark:hover:bg-amber-900/60'
-                    : 'text-amber-500 opacity-85 hover:bg-amber-50 hover:text-amber-600 dark:text-amber-400 dark:hover:bg-amber-950/50'
-                  : 'text-slate-400 opacity-60 hover:bg-slate-100 hover:text-slate-700 group-hover:opacity-100 dark:hover:bg-slate-800 dark:hover:text-slate-200'
+                !visual.noteCollapsed
+                  ? 'bg-amber-50 text-amber-600 opacity-100 hover:bg-amber-100 dark:bg-amber-950/60 dark:text-amber-300 dark:hover:bg-amber-900/60'
+                  : 'text-amber-500 opacity-85 hover:bg-amber-50 hover:text-amber-600 dark:text-amber-400 dark:hover:bg-amber-950/50'
               }`}
             >
               <StickyNote className="h-3.5 w-3.5" />
-            </button>
-          )}
-          {!isReadOnly && onExplainChart && (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onExplainChart(visual);
-              }}
-              aria-label={`Explain ${visual.title}`}
-              title="Explain chart with AI Analyst"
-              className="rounded p-1 text-slate-400 opacity-60 transition-opacity hover:bg-blue-50 hover:text-blue-600 group-hover:opacity-100 focus-visible:opacity-100 dark:hover:bg-blue-950/60 dark:hover:text-blue-400"
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-            </button>
-          )}
-          {onInspectRows && (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onInspectRows(visual);
-              }}
-              aria-label={`Inspect rows for ${visual.title}`}
-              title="Inspect underlying rows"
-              className="rounded p-1 text-slate-400 opacity-60 transition-opacity hover:bg-slate-100 hover:text-slate-700 group-hover:opacity-100 focus-visible:opacity-100 dark:hover:bg-slate-800 dark:hover:text-slate-200"
-            >
-              <Table2 className="h-3.5 w-3.5" />
-            </button>
-          )}
-          {!isFocused && onFocus && (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onFocus(visual);
-              }}
-              aria-label={`Expand ${visual.title}`}
-              title="Focus mode"
-              className="rounded p-1 text-slate-400 opacity-60 transition-opacity hover:bg-slate-100 hover:text-slate-700 group-hover:opacity-100 focus-visible:opacity-100 dark:hover:bg-slate-800 dark:hover:text-slate-200"
-            >
-              <Maximize2 className="h-3.5 w-3.5" />
             </button>
           )}
           <div className="relative" ref={cardMenuRef}>
@@ -5194,8 +5176,70 @@ export function VisualCard({
               <div
                 role="menu"
                 onClick={(e) => e.stopPropagation()}
-                className="absolute right-0 z-40 mt-1 w-48 rounded-lg border border-slate-200 bg-white py-1 shadow-lg dark:border-slate-700 dark:bg-slate-900"
+                className="absolute right-0 z-40 mt-1 w-52 rounded-lg border border-slate-200 bg-white py-1 shadow-lg dark:border-slate-700 dark:bg-slate-900"
               >
+                {(!isFocused && onFocus) || onInspectRows || (!isReadOnly && onExplainChart) || !isReadOnly ? (
+                  <>
+                    {!isFocused && onFocus && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setCardMenuOpen(false);
+                          onFocus(visual);
+                        }}
+                        className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                      >
+                        <Maximize2 className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
+                        Focus mode
+                      </button>
+                    )}
+                    {onInspectRows && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setCardMenuOpen(false);
+                          onInspectRows(visual);
+                        }}
+                        className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                      >
+                        <Table2 className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
+                        Inspect underlying rows
+                      </button>
+                    )}
+                    {!isReadOnly && onExplainChart && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setCardMenuOpen(false);
+                          onExplainChart(visual);
+                        }}
+                        className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                      >
+                        <Sparkles className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                        Explain with AI Analyst
+                      </button>
+                    )}
+                    {!isReadOnly && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setCardMenuOpen(false);
+                          setNoteDraft(visual.note ?? '');
+                          setEditingNote(true);
+                        }}
+                        className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                      >
+                        <StickyNote className="h-3.5 w-3.5 text-amber-500 dark:text-amber-400" />
+                        {visual.note?.trim() ? 'Edit commentary note' : 'Add commentary note'}
+                      </button>
+                    )}
+                    <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+                  </>
+                ) : null}
                 <button
                   type="button"
                   role="menuitem"
@@ -5409,23 +5453,26 @@ export function VisualCard({
                     )}
                   </>
                 )}
+                {!isReadOnly && !isFocused && (
+                  <>
+                    <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setCardMenuOpen(false);
+                        onRemove(visual.id);
+                      }}
+                      className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/60"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      Remove visual
+                    </button>
+                  </>
+                )}
               </div>
             )}
           </div>
-          {!isReadOnly && !isFocused && (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onRemove(visual.id);
-              }}
-              aria-label={`Remove ${visual.title}`}
-              title="Remove visual"
-              className="rounded p-1 text-slate-400 opacity-60 transition-opacity hover:bg-red-50 hover:text-red-600 group-hover:opacity-100 focus-visible:opacity-100 dark:hover:bg-red-950/60 dark:hover:text-red-400"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-            </button>
-          )}
         </div>
       </div>
 
@@ -5656,6 +5703,7 @@ export function VisualCard({
       {!isReadOnly && !isFocused && (
         <button
           type="button"
+          data-export-hide="true"
           onPointerDown={handleResizePointerDown}
           aria-label={`Resize ${visual.title}`}
           title="Drag to resize visual"

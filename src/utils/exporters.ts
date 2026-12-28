@@ -25,6 +25,10 @@ function sanitizeFileSlug(name: string): string {
   );
 }
 
+export function shouldIncludeExportNode(node: HTMLElement): boolean {
+  return node?.dataset?.exportHide !== 'true';
+}
+
 function downloadDataUrl(dataUrl: string, filename: string) {
   const link = document.createElement('a');
   link.href = dataUrl;
@@ -620,6 +624,7 @@ export async function exportReportPptx(params: {
               pixelRatio: 2,
               backgroundColor: cardBg,
               cacheBust: true,
+              filter: shouldIncludeExportNode,
             });
             slide.addImage({
               data: dataUrl,
@@ -640,6 +645,7 @@ export async function exportReportPptx(params: {
             pixelRatio: 2,
             backgroundColor: isDark ? '#020617' : '#f8fafc',
             cacheBust: true,
+            filter: shouldIncludeExportNode,
           });
           slide.addImage({
             data: fallbackImg,
@@ -722,6 +728,7 @@ export async function exportCanvasPng(
     pixelRatio: 2,
     backgroundColor: isDark ? '#020617' : '#f8fafc',
     cacheBust: true,
+    filter: shouldIncludeExportNode,
   });
   downloadDataUrl(dataUrl, `${sanitizeFileSlug(pageName)}.png`);
 }
@@ -735,6 +742,7 @@ export async function exportVisualPng(
     pixelRatio: 2,
     backgroundColor: isDark ? '#0f172a' : '#ffffff',
     cacheBust: true,
+    filter: shouldIncludeExportNode,
   });
   downloadDataUrl(dataUrl, `${sanitizeFileSlug(visualTitle || 'chart')}.png`);
 }
@@ -851,6 +859,7 @@ export async function exportCanvasPdf(
     pixelRatio: 2,
     backgroundColor: isDark ? '#020617' : '#f8fafc',
     cacheBust: true,
+    filter: shouldIncludeExportNode,
   });
 
   const rect = element.getBoundingClientRect();

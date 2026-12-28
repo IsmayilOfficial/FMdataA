@@ -108,9 +108,19 @@ export function PageTabs({
                 onClick={() => onSelectPage(page.id)}
                 onDoubleClick={() => startRename(page)}
                 title={isReadOnly ? 'Click to switch page' : 'Click to switch page, double-click to rename'}
-                className="px-3 py-1 text-xs font-medium whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium whitespace-nowrap"
               >
-                {page.name}
+                <span>{page.name}</span>
+                <span
+                  aria-label={`${page.visuals.length} ${page.visuals.length === 1 ? 'visual' : 'visuals'}`}
+                  className={`rounded px-1 py-0.5 font-mono text-[10px] leading-none tabular-nums ${
+                    isActive
+                      ? 'bg-blue-100 text-blue-700 dark:bg-blue-900/70 dark:text-blue-200'
+                      : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
+                  }`}
+                >
+                  {page.visuals.length}
+                </span>
               </button>
             )}
 

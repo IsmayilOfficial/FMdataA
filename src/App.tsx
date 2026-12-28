@@ -255,6 +255,7 @@ export default function App() {
       return false;
     }
   });
+  const [settingsDrawerOpen, setSettingsDrawerOpen] = useState<boolean>(false);
   const [dataTabRequestedView, setDataTabRequestedView] = useState<
     { view: 'grid' | 'health'; nonce: number } | undefined
   >(undefined);
@@ -3461,10 +3462,24 @@ export default function App() {
         {
           id: 'act-settings-sidebar',
           group: 'Actions',
-          label: settingsCollapsed ? 'Expand Settings sidebar' : 'Collapse Settings sidebar',
-          keywords: 'panel hide show settings inspector',
+          label:
+            selectedVisual || settingsDrawerOpen
+              ? settingsCollapsed
+                ? 'Expand Settings sidebar'
+                : 'Hide Settings sidebar'
+              : 'Show Visualizations & Number Format panel',
+          keywords: 'panel hide show settings inspector visualizations format',
           icon: <PanelRight className="h-4 w-4" />,
-          onSelect: () => setSettingsCollapsed((prev) => !prev),
+          onSelect: () => {
+            if (!selectedVisual && !settingsDrawerOpen) {
+              setSettingsCollapsed(false);
+              setSettingsDrawerOpen(true);
+            } else if (!selectedVisual && settingsDrawerOpen) {
+              setSettingsDrawerOpen(false);
+            } else {
+              setSettingsCollapsed((prev) => !prev);
+            }
+          },
         },
         {
           id: 'act-upload',
@@ -3691,6 +3706,22 @@ export default function App() {
         onOpenPresentationMode={() => {
           setActiveTab('report');
           setPresentationOpen(true);
+        }}
+        isSettingsPanelOpen={
+          Boolean(selectedVisual && !settingsCollapsed) || settingsDrawerOpen
+        }
+        onToggleSettingsPanel={() => {
+          if (selectedVisual) {
+            if (settingsCollapsed) {
+              setSettingsCollapsed(false);
+            } else {
+              setSelectedVisualId(null);
+              setSettingsDrawerOpen(false);
+            }
+          } else {
+            setSettingsCollapsed(false);
+            setSettingsDrawerOpen((prev) => !prev);
+          }
         }}
       />
 
@@ -4128,20 +4159,45 @@ export default function App() {
                 )}
               </main>
 
-              {!isReadOnly && (
-                <SettingsPanel
-                  selectedVisual={selectedVisual}
-                  columns={activeColumns}
-                  measures={activeMeasures}
-                  columnFormats={report.columnFormats ?? {}}
-                  isCollapsed={settingsCollapsed}
-                  onToggleCollapse={() => setSettingsCollapsed((prev) => !prev)}
-                  onUpdateColumnFormat={handleUpdateColumnFormat}
-                  onUpdateVisual={handleUpdateVisual}
-                  onQuickCreateVisual={handleQuickCreateVisual}
-                  onDuplicateVisual={handleDuplicateVisual}
-                  onLogTrendSlope={handleLogTrendSlope}
-                />
+              {!isReadOnly && (selectedVisual !== null || settingsDrawerOpen) && (
+                <>
+                  {!settingsCollapsed && (
+                    <div
+                      aria-hidden="true"
+                      onClick={() => {
+                        setSettingsDrawerOpen(false);
+                        setSelectedVisualId(null);
+                      }}
+                      className="fixed inset-0 z-30 bg-slate-950/25 lg:hidden"
+                    />
+                  )}
+                  <SettingsPanel
+                    selectedVisual={selectedVisual}
+                    columns={activeColumns}
+                    measures={activeMeasures}
+                    columnFormats={report.columnFormats ?? {}}
+                    isCollapsed={Boolean(selectedVisual) && settingsCollapsed}
+                    onToggleCollapse={() => {
+                      if (!selectedVisual) {
+                        setSettingsDrawerOpen(false);
+                      } else {
+                        setSettingsCollapsed((prev) => !prev);
+                      }
+                    }}
+                    onCloseDrawer={() => {
+                      setSettingsDrawerOpen(false);
+                      setSelectedVisualId(null);
+                    }}
+                    onUpdateColumnFormat={handleUpdateColumnFormat}
+                    onUpdateVisual={handleUpdateVisual}
+                    onQuickCreateVisual={(type) => {
+                      setSettingsDrawerOpen(false);
+                      handleQuickCreateVisual(type);
+                    }}
+                    onDuplicateVisual={handleDuplicateVisual}
+                    onLogTrendSlope={handleLogTrendSlope}
+                  />
+                </>
               )}
             </div>
 

@@ -20,6 +20,7 @@ import {
   Table2,
   Terminal,
   TrendingUp,
+  X,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -28,12 +29,16 @@ import {
   ColumnNumberFormat,
   ColumnSchema,
   DateGranularity,
+  DonutThickness,
+  KpiAlignment,
   LineCurveType,
   LineStrokeWeight,
   MeasureDef,
+  ScatterDotSize,
   SlicerDisplayMode,
   SortMode,
   StackedDisplayMode,
+  TableDensity,
   TrendLineType,
   ValueTransformMode,
   VisualConfig,
@@ -63,6 +68,7 @@ interface SettingsPanelProps {
   columnFormats?: Record<string, ColumnNumberFormat>;
   isCollapsed?: boolean;
   onToggleCollapse?: () => void;
+  onCloseDrawer?: () => void;
   onUpdateColumnFormat?: (columnName: string, format: ColumnNumberFormat | null) => void;
   onUpdateVisual: (visualId: string, patch: Partial<VisualConfig>) => void;
   onQuickCreateVisual: (type: VisualType) => void;
@@ -107,6 +113,7 @@ export function SettingsPanel({
   columnFormats = {},
   isCollapsed = false,
   onToggleCollapse,
+  onCloseDrawer,
   onUpdateColumnFormat,
   onUpdateVisual,
   onQuickCreateVisual,
@@ -506,22 +513,22 @@ export function SettingsPanel({
     return (
       <aside
         aria-label="Visual settings"
-        className="scrollbar-thin flex w-full shrink-0 flex-col gap-5 overflow-y-auto border-t border-slate-200 bg-white p-4 lg:w-72 lg:border-t-0 lg:border-l dark:border-slate-800 dark:bg-slate-900"
+        className="scrollbar-thin fixed inset-y-0 right-0 z-40 flex w-80 max-w-full shrink-0 flex-col gap-5 overflow-y-auto border-l border-slate-200 bg-white p-4 shadow-2xl lg:static lg:z-auto lg:w-72 lg:shadow-none dark:border-slate-800 dark:bg-slate-900"
       >
         <div>
           <div className="flex items-center justify-between gap-2">
             <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
               Visualizations
             </h2>
-            {onToggleCollapse && (
+            {(onCloseDrawer || onToggleCollapse) && (
               <button
                 type="button"
-                onClick={onToggleCollapse}
-                title="Collapse Settings panel"
-                aria-label="Collapse Settings panel"
+                onClick={onCloseDrawer ?? onToggleCollapse}
+                title="Close Visualizations panel"
+                aria-label="Close Visualizations panel"
                 className="rounded p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
               >
-                <PanelRightClose className="h-3.5 w-3.5" />
+                <X className="h-3.5 w-3.5" />
               </button>
             )}
           </div>
@@ -689,6 +696,7 @@ export function SettingsPanel({
       dateGranularity: defaultDateGranularity,
       colorPalette: defaultColorPalette,
       donut: type === 'pie',
+      donutThickness: 'standard',
       showDonutCenterTotal: false,
       showPieLegend: true,
       showTrendLine: false,
@@ -721,6 +729,8 @@ export function SettingsPanel({
       showTableRank: false,
       showTableShare: true,
       showTableDataBars: false,
+      showTableZebra: false,
+      tableDensity: 'comfortable',
       showTreemapPercent: false,
       showAreaFill: false,
       useGradientFill: false,
@@ -744,10 +754,12 @@ export function SettingsPanel({
       showWaterfallTotal: true,
       showScatterQuadrants: false,
       showScatterLabels: false,
+      scatterDotSize: 'medium',
       showFunnelConversion: false,
       subtitle: undefined,
       showKpiPeriodComparison: true,
       showKpiSparkline: true,
+      kpiAlignment: 'left',
       kpiThresholds: undefined,
       numberFormatOverride: undefined,
       targetLineValue: undefined,
@@ -774,7 +786,7 @@ export function SettingsPanel({
   return (
     <aside
       aria-label="Visual settings"
-      className="scrollbar-thin flex w-full shrink-0 flex-col overflow-y-auto border-t border-slate-200 bg-white p-4 lg:w-72 lg:border-t-0 lg:border-l dark:border-slate-800 dark:bg-slate-900"
+      className="scrollbar-thin fixed inset-y-0 right-0 z-40 flex w-80 max-w-full shrink-0 flex-col overflow-y-auto border-l border-slate-200 bg-white p-4 shadow-2xl lg:static lg:z-auto lg:w-72 lg:shadow-none dark:border-slate-800 dark:bg-slate-900"
     >
       <div className="flex items-center justify-between border-b border-slate-200 pb-3 dark:border-slate-800">
         <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
@@ -790,9 +802,20 @@ export function SettingsPanel({
               onClick={onToggleCollapse}
               title="Collapse Settings panel"
               aria-label="Collapse Settings panel"
-              className="rounded p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+              className="hidden rounded p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 lg:inline-flex dark:hover:bg-slate-800 dark:hover:text-slate-200"
             >
               <PanelRightClose className="h-3.5 w-3.5" />
+            </button>
+          )}
+          {onCloseDrawer && (
+            <button
+              type="button"
+              onClick={onCloseDrawer}
+              title="Close Visual settings"
+              aria-label="Close Visual settings"
+              className="rounded p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 lg:hidden dark:hover:bg-slate-800 dark:hover:text-slate-200"
+            >
+              <X className="h-3.5 w-3.5" />
             </button>
           )}
         </div>
@@ -1092,6 +1115,47 @@ export function SettingsPanel({
                 }`}
               />
             </button>
+          </div>
+        )}
+
+        {/* KPI Alignment */}
+        {selectedVisual.type === 'kpi' && (
+          <div className="space-y-1.5">
+            <span className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+              KPI alignment
+            </span>
+            <div
+              className="grid grid-cols-2 gap-1 rounded-lg border border-slate-200 bg-slate-50 p-1 dark:border-slate-700 dark:bg-slate-800/60"
+              role="radiogroup"
+              aria-label="KPI alignment"
+            >
+              {(
+                [
+                  { id: 'left', label: 'Left' },
+                  { id: 'center', label: 'Centered' },
+                ] as Array<{ id: KpiAlignment; label: string }>
+              ).map((opt) => {
+                const active = (selectedVisual.kpiAlignment ?? 'left') === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    onClick={() =>
+                      onUpdateVisual(selectedVisual.id, { kpiAlignment: opt.id })
+                    }
+                    className={`rounded-md px-2 py-1 text-xs font-medium transition-colors ${
+                      active
+                        ? 'bg-white text-blue-700 shadow-xs dark:bg-slate-900 dark:text-blue-300'
+                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         )}
 
@@ -1828,6 +1892,44 @@ export function SettingsPanel({
                 />
               </button>
             </div>
+            <div className="space-y-1.5">
+              <span className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                Dot size
+              </span>
+              <div
+                className="grid grid-cols-3 gap-1 rounded-lg border border-slate-200 bg-slate-50 p-1 dark:border-slate-700 dark:bg-slate-800/60"
+                role="radiogroup"
+                aria-label="Scatter dot size"
+              >
+                {(
+                  [
+                    { id: 'small', label: 'Small' },
+                    { id: 'medium', label: 'Medium' },
+                    { id: 'large', label: 'Large' },
+                  ] as Array<{ id: ScatterDotSize; label: string }>
+                ).map((opt) => {
+                  const active = (selectedVisual.scatterDotSize ?? 'medium') === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      onClick={() =>
+                        onUpdateVisual(selectedVisual.id, { scatterDotSize: opt.id })
+                      }
+                      className={`rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
+                        active
+                          ? 'bg-white text-blue-700 shadow-xs dark:bg-slate-700 dark:text-blue-200'
+                          : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           </div>
         )}
 
@@ -1916,17 +2018,57 @@ export function SettingsPanel({
               />
             </label>
             {selectedVisual.donut && (
-              <label className="flex cursor-pointer items-center justify-between rounded-md border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 dark:border-slate-700 dark:text-slate-300">
-                <span>Center total label</span>
-                <input
-                  type="checkbox"
-                  checked={Boolean(selectedVisual.showDonutCenterTotal)}
-                  onChange={(e) =>
-                    onUpdateVisual(selectedVisual.id, { showDonutCenterTotal: e.target.checked })
-                  }
-                  className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
-                />
-              </label>
+              <>
+                <label className="flex cursor-pointer items-center justify-between rounded-md border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 dark:border-slate-700 dark:text-slate-300">
+                  <span>Center total label</span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(selectedVisual.showDonutCenterTotal)}
+                    onChange={(e) =>
+                      onUpdateVisual(selectedVisual.id, { showDonutCenterTotal: e.target.checked })
+                    }
+                    className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                  />
+                </label>
+                <div className="space-y-1.5 pt-0.5">
+                  <span className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Donut ring thickness
+                  </span>
+                  <div
+                    className="grid grid-cols-3 gap-1 rounded-lg border border-slate-200 bg-slate-50 p-1 dark:border-slate-700 dark:bg-slate-800/60"
+                    role="radiogroup"
+                    aria-label="Donut ring thickness"
+                  >
+                    {(
+                      [
+                        { id: 'thin', label: 'Thin' },
+                        { id: 'standard', label: 'Standard' },
+                        { id: 'bold', label: 'Bold' },
+                      ] as Array<{ id: DonutThickness; label: string }>
+                    ).map((opt) => {
+                      const active = (selectedVisual.donutThickness ?? 'standard') === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          onClick={() =>
+                            onUpdateVisual(selectedVisual.id, { donutThickness: opt.id })
+                          }
+                          className={`rounded-md px-2 py-1 text-xs font-medium transition-colors ${
+                            active
+                              ? 'bg-white text-blue-700 shadow-xs dark:bg-slate-900 dark:text-blue-300'
+                              : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </>
             )}
             <label className="flex cursor-pointer items-center justify-between rounded-md border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 dark:border-slate-700 dark:text-slate-300">
               <span>Slice percent labels</span>
@@ -2202,6 +2344,56 @@ export function SettingsPanel({
                 className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
               />
             </label>
+            <label className="flex cursor-pointer items-center justify-between rounded-md border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 dark:border-slate-700 dark:text-slate-300">
+              <span>Zebra row striping</span>
+              <input
+                type="checkbox"
+                checked={Boolean(selectedVisual.showTableZebra)}
+                onChange={(e) =>
+                  onUpdateVisual(selectedVisual.id, {
+                    showTableZebra: e.target.checked,
+                  })
+                }
+                className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+              />
+            </label>
+            <div className="space-y-1.5 pt-0.5">
+              <span className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                Row density
+              </span>
+              <div
+                className="grid grid-cols-2 gap-1 rounded-lg border border-slate-200 bg-slate-50 p-1 dark:border-slate-700 dark:bg-slate-800/60"
+                role="radiogroup"
+                aria-label="Table row density"
+              >
+                {(
+                  [
+                    { id: 'comfortable', label: 'Comfortable' },
+                    { id: 'compact', label: 'Compact' },
+                  ] as Array<{ id: TableDensity; label: string }>
+                ).map((opt) => {
+                  const active = (selectedVisual.tableDensity ?? 'comfortable') === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      onClick={() =>
+                        onUpdateVisual(selectedVisual.id, { tableDensity: opt.id })
+                      }
+                      className={`rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
+                        active
+                          ? 'bg-white text-blue-700 shadow-xs dark:bg-slate-700 dark:text-blue-200'
+                          : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           </div>
         )}
 

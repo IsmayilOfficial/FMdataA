@@ -73,6 +73,14 @@ export type LineStrokeWeight = 'thin' | 'medium' | 'bold';
 
 export type BarCornerStyle = 'rounded' | 'square';
 
+export type TableDensity = 'comfortable' | 'compact';
+
+export type ScatterDotSize = 'small' | 'medium' | 'large';
+
+export type DonutThickness = 'thin' | 'standard' | 'bold';
+
+export type KpiAlignment = 'left' | 'center';
+
 export interface VisualDrillPath {
   year?: string;
   quarter?: string;
@@ -98,6 +106,7 @@ export interface VisualConfig {
   dateGranularity: DateGranularity;
   colorPalette: string;
   donut?: boolean;
+  donutThickness?: DonutThickness;
   showDonutCenterTotal?: boolean;
   showPieLegend?: boolean;
   showTrendLine?: boolean;
@@ -130,6 +139,8 @@ export interface VisualConfig {
   showTableRank?: boolean;
   showTableShare?: boolean;
   showTableDataBars?: boolean;
+  showTableZebra?: boolean;
+  tableDensity?: TableDensity;
   showTreemapPercent?: boolean;
   showAreaFill?: boolean;
   useGradientFill?: boolean;
@@ -153,9 +164,11 @@ export interface VisualConfig {
   showWaterfallTotal?: boolean;
   showScatterQuadrants?: boolean;
   showScatterLabels?: boolean;
+  scatterDotSize?: ScatterDotSize;
   showFunnelConversion?: boolean;
   showKpiPeriodComparison?: boolean;
   showKpiSparkline?: boolean;
+  kpiAlignment?: KpiAlignment;
   kpiThresholds?: KpiThresholdsConfig;
   numberFormatOverride?: ColumnNumberFormat;
   targetLineValue?: number;
