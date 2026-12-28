@@ -58,6 +58,7 @@ import {
   ActiveFilter,
   AnalystHistoryTurn,
   CalculatedColumnDef,
+  CardSurfaceStyle,
   CleaningStep,
   ColumnNumberFormat,
   ColumnSchema,
@@ -980,6 +981,14 @@ export default function App() {
         return;
       }
 
+      // Global Presentation mode shortcut (Alt+P or F5)
+      const keyLower = e.key.toLowerCase();
+      if ((e.altKey && (keyLower === 'p' || e.code === 'KeyP')) || e.key === 'F5') {
+        e.preventDefault();
+        setPresentationOpen((prev) => !prev);
+        return;
+      }
+
       if (e.key === 'Escape' && !hasOpenOverlayRef.current) {
         const slicerSet = new Set(slicerVisualIdsRef.current);
         const pageId = activePageIdRef.current;
@@ -1003,15 +1012,18 @@ export default function App() {
         return;
       }
 
-      const keyLower = e.key.toLowerCase();
       const hasModifier = (e.ctrlKey || e.metaKey) && !e.altKey;
       if (!hasModifier) return;
 
+      const isDuplicate = !e.shiftKey && keyLower === 'd';
       const isUndo = !e.shiftKey && keyLower === 'z';
       const isRedo =
         (!e.shiftKey && keyLower === 'y') || (e.shiftKey && keyLower === 'z');
 
-      if (isUndo && undoHistoryRef.current.past.length > 0) {
+      if (isDuplicate && selectedVisualId) {
+        e.preventDefault();
+        handleDuplicateVisual(selectedVisualId);
+      } else if (isUndo && undoHistoryRef.current.past.length > 0) {
         e.preventDefault();
         handleUndo();
       } else if (isRedo && undoHistoryRef.current.future.length > 0) {
@@ -2011,6 +2023,21 @@ export default function App() {
         patch.highlightOnClick === false && target.type !== 'slicer'
           ? prev.filters.filter((f) => f.sourceVisualId !== visualId)
           : prev.filters,
+    }));
+  };
+
+  const handleApplySurfaceStyleToPage = (cardSurfaceStyle: CardSurfaceStyle) => {
+    recordUndoPoint(`surface-style:${cardSurfaceStyle}`);
+    setReport((prev) => ({
+      ...prev,
+      pages: prev.pages.map((p) =>
+        p.id === activePage.id
+          ? {
+              ...p,
+              visuals: p.visuals.map((v) => ({ ...v, cardSurfaceStyle })),
+            }
+          : p
+      ),
     }));
   };
 
@@ -4190,6 +4217,7 @@ export default function App() {
                     }}
                     onUpdateColumnFormat={handleUpdateColumnFormat}
                     onUpdateVisual={handleUpdateVisual}
+                    onApplySurfaceStyleToPage={handleApplySurfaceStyleToPage}
                     onQuickCreateVisual={(type) => {
                       setSettingsDrawerOpen(false);
                       handleQuickCreateVisual(type);

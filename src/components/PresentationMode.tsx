@@ -2,12 +2,14 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Clock,
   FileText,
   Maximize,
   Minimize,
   Pause,
   Pencil,
   Play,
+  Repeat,
   RotateCcw,
   StickyNote,
   X,
@@ -26,6 +28,10 @@ import {
   ReportPage,
 } from '../types/bi';
 import type { ExecutiveBriefSummary } from '../utils/analystClient';
+import {
+  clampPresentationInterval,
+  DEFAULT_PRESENTATION_INTERVALS,
+} from '../utils/visualFormatting';
 import { VisualCard } from './VisualCard';
 
 interface PresentationModeProps {
@@ -59,7 +65,7 @@ interface PresentationModeProps {
   onClose: () => void;
 }
 
-const INTERVAL_OPTIONS = [10, 20, 30, 60] as const;
+const PRESET_INTERVAL_OPTIONS = [5, 10, 15, 20, 30, 45, 60, 90, 120] as const;
 
 export function PresentationMode({
   open,
@@ -91,6 +97,9 @@ export function PresentationMode({
   const [gridWidth, setGridWidth] = useState(1180);
   const [isPlaying, setIsPlaying] = useState(false);
   const [intervalSec, setIntervalSec] = useState<number>(20);
+  const [isCustomIntervalOpen, setIsCustomIntervalOpen] = useState(false);
+  const [customIntervalDraft, setCustomIntervalDraft] = useState('25');
+  const [loopSlides, setLoopSlides] = useState(true);
   const [progressPct, setProgressPct] = useState(0);
   const [showBrief, setShowBrief] = useState(true);
   const [showNotes, setShowNotes] = useState(false);
@@ -188,7 +197,7 @@ export function PresentationMode({
     }
   }, []);
 
-  // Auto-cycle timer with smooth progress bar
+  // Auto-cycle timer with smooth progress bar and loop handling
   useEffect(() => {
     if (!open || !isPlaying || totalPages <= 1) {
       setProgressPct(0);
@@ -203,14 +212,19 @@ export function PresentationMode({
       elapsed += tickMs;
       if (elapsed >= totalMs) {
         elapsed = 0;
-        goNext();
+        if (!loopSlides && activeIndex >= totalPages - 1) {
+          setIsPlaying(false);
+          setProgressPct(100);
+        } else {
+          goNext();
+        }
       } else {
         setProgressPct(Math.min(100, (elapsed / totalMs) * 100));
       }
     }, tickMs);
 
     return () => window.clearInterval(timer);
-  }, [open, isPlaying, intervalSec, totalPages, activePageId, goNext]);
+  }, [open, isPlaying, intervalSec, totalPages, activePageId, loopSlides, activeIndex, goNext]);
 
   // Keyboard navigation
   useEffect(() => {
@@ -248,6 +262,11 @@ export function PresentationMode({
         goPrev();
         return;
       }
+      if ((e.key === 'f' || e.key === 'F') && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        toggleFullscreen();
+        return;
+      }
       if ((e.key === 'n' || e.key === 'N') && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
         setShowNotes((prev) => !prev);
@@ -260,7 +279,7 @@ export function PresentationMode({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, goNext, goPrev, onClose, totalPages]);
+  }, [open, goNext, goPrev, onClose, totalPages, toggleFullscreen]);
 
   if (!open || !activePage) return null;
 
@@ -649,6 +668,7 @@ export function PresentationMode({
               <button
                 type="button"
                 onClick={() => setIsPlaying((prev) => !prev)}
+                title={`${isPlaying ? t('Pause slideshow (Space)', 'Dayandır (Space)') : t('Start automated slideshow (Space)', 'Avtomatik slayd-şouya başla (Space)')}`}
                 className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors ${
                   isPlaying
                     ? 'bg-blue-50 text-blue-700 hover:bg-blue-100 dark:bg-blue-950/60 dark:text-blue-300'
@@ -656,26 +676,107 @@ export function PresentationMode({
                 }`}
               >
                 {isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-                <span>{isPlaying ? t('Pause', 'Dayandır') : t('Auto-cycle', 'Avto-keçid')}</span>
+                <span>{isPlaying ? t('Pause', 'Dayandır') : t('Slideshow', 'Slayd-şou')}</span>
               </button>
-              <select
-                value={intervalSec}
-                onChange={(e) => setIntervalSec(Number(e.target.value))}
-                aria-label={t('Slide interval', 'Slayd intervalı')}
-                className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs font-medium text-slate-700 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-              >
-                {INTERVAL_OPTIONS.map((sec) => (
-                  <option key={sec} value={sec}>
-                    {sec}s
+
+              {isPlaying && (
+                <span
+                  title={t('Seconds until next slide', 'Növbəti slayda qalan saniyə')}
+                  className="hidden items-center gap-1 rounded bg-blue-100/70 px-2 py-1 font-mono text-[11px] font-semibold text-blue-800 tabular-nums sm:inline-flex dark:bg-blue-900/60 dark:text-blue-200"
+                >
+                  <Clock className="h-3 w-3" />
+                  {Math.max(1, Math.ceil(intervalSec - (progressPct / 100) * intervalSec))}s
+                </span>
+              )}
+
+              <div className="flex items-center gap-1">
+                <select
+                  value={PRESET_INTERVAL_OPTIONS.includes(intervalSec as (typeof PRESET_INTERVAL_OPTIONS)[number]) ? intervalSec : 'custom'}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    if (raw === 'custom') {
+                      setIsCustomIntervalOpen(true);
+                      setCustomIntervalDraft(String(intervalSec));
+                    } else {
+                      setIsCustomIntervalOpen(false);
+                      setIntervalSec(Number(raw));
+                      setProgressPct(0);
+                    }
+                  }}
+                  aria-label={t('Slide interval', 'Slayd intervalı')}
+                  className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs font-medium text-slate-700 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                >
+                  {PRESET_INTERVAL_OPTIONS.map((sec) => (
+                    <option key={sec} value={sec}>
+                      {sec}s
+                    </option>
+                  ))}
+                  <option value="custom">
+                    {PRESET_INTERVAL_OPTIONS.includes(intervalSec as (typeof PRESET_INTERVAL_OPTIONS)[number])
+                      ? t('Custom…', 'Xüsusi…')
+                      : `${intervalSec}s (${t('Custom', 'Xüsusi')})`}
                   </option>
-                ))}
-              </select>
+                </select>
+
+                {isCustomIntervalOpen && (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const num = Number(customIntervalDraft);
+                      const safe = clampPresentationInterval(num, intervalSec);
+                      setIntervalSec(safe);
+                      setIsCustomIntervalOpen(false);
+                      setProgressPct(0);
+                    }}
+                    className="flex items-center gap-1 rounded-lg border border-blue-400 bg-blue-50/70 px-1.5 py-0.5 dark:border-blue-600 dark:bg-blue-950/70"
+                  >
+                    <input
+                      type="number"
+                      min={3}
+                      max={300}
+                      autoFocus
+                      value={customIntervalDraft}
+                      onChange={(e) => setCustomIntervalDraft(e.target.value)}
+                      className="w-12 rounded border border-slate-300 bg-white px-1 py-0.5 font-mono text-xs tabular-nums text-slate-900 focus:outline-none dark:border-slate-600 dark:bg-slate-800 dark:text-white"
+                      placeholder="sec"
+                    />
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400">s</span>
+                    <button
+                      type="submit"
+                      className="rounded bg-blue-600 px-1.5 py-0.5 text-[10px] font-semibold text-white hover:bg-blue-700"
+                    >
+                      OK
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsCustomIntervalOpen(false)}
+                      className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </form>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setLoopSlides((prev) => !prev)}
+                title={`${t('Loop slides', 'Slaydları təkrarlama')}: ${loopSlides ? t('On', 'Aktiv') : t('Off', 'Deaktiv')}`}
+                aria-pressed={loopSlides}
+                className={`flex h-8 w-8 items-center justify-center rounded-lg border transition-colors ${
+                  loopSlides
+                    ? 'border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-300'
+                    : 'border-slate-200 bg-white text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-500 dark:hover:bg-slate-700'
+                }`}
+              >
+                <Repeat className="h-3.5 w-3.5" />
+              </button>
             </>
           )}
 
           <div className="mx-0.5 hidden h-5 w-px bg-slate-200 md:block dark:bg-slate-700" aria-hidden="true" />
           <span className="hidden pr-1 text-[11px] text-slate-400 md:inline dark:text-slate-500">
-            ← → {t('navigate', 'keçid')} · Esc {t('exit', 'çıx')}
+            ← → {t('navigate', 'keçid')} · F {t('fullscreen', 'tam ekran')} · Space {t('play/pause', 'icra/pauza')}
           </span>
         </div>
       </div>

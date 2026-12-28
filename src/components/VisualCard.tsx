@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowDownRight, ArrowRight, ArrowUp, ArrowUpDown, ArrowUpRight, Check, ChevronDown, ChevronRight, ChevronUp, Copy, Download, Globe, GripVertical, Image as ImageIcon, Maximize2, Minus, MoreVertical, Pencil, RotateCcw, Search, Sparkles, StickyNote, Table2, Target, Trash2, X } from 'lucide-react';
+import { AlertOctagon, AlertTriangle, ArrowDown, ArrowDownRight, ArrowRight, ArrowUp, ArrowUpDown, ArrowUpRight, Check, CheckCircle2, ChevronDown, ChevronRight, ChevronUp, Copy, Download, Globe, GripVertical, Image as ImageIcon, Maximize2, Minus, MoreVertical, Pencil, Pin, RotateCcw, Search, Sparkles, StickyNote, Table2, Target, Trash2, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Area,
@@ -28,6 +28,8 @@ import {
 } from 'recharts';
 import {
   ActiveFilter,
+  AnnotationPinColor,
+  ChartGridlineStyle,
   ColumnNumberFormat,
   ColumnSchema,
   ComboDatum,
@@ -39,6 +41,7 @@ import {
   MetricGoalDef,
   ScatterPointDatum,
   TrendLineType,
+  VisualAnnotation,
   VisualConfig,
   WaterfallDatum,
   YAxisNumberFormat,
@@ -74,6 +77,7 @@ import { prefersReducedMotion, useAnimatedNumber } from '../hooks/useAnimatedNum
 import { buildChartMotionKey, getStaggerStyle } from '../utils/chartAnimation';
 import {
   classifyScatterQuadrant,
+  computeContributionTotal,
   computeDataBarWidthPercent,
   computeDonutCenterTotal,
   computeFunnelConversions,
@@ -84,13 +88,18 @@ import {
   computeSeriesMean,
   computeSeriesMedian,
   computeTableSummaryTotal,
-  evaluateKpiThresholdStatus,
+  computeValueContributionPercent,
   filterZeroValueItems,
+  formatContributionPercent,
   formatPieSliceLabel,
   formatTreemapShareLabel,
   normalizeStackedColumnRows,
+  resolveAnnotationPinColor,
   resolveBarCornerRadius,
+  resolveCardSurfaceStyle,
   resolveDonutInnerRadius,
+  resolveGridlineStyle,
+  resolveKpiAlertPresentation,
   resolveLineCurveType,
   resolveLineStrokeWidth,
   resolveScatterDotRadius,
@@ -230,6 +239,8 @@ interface CustomTooltipProps {
   valueLabel: string;
   columnFormat?: ColumnNumberFormat;
   trendlineMetadata?: TrendlineTooltipMetadata;
+  totalValue?: number;
+  hideSharePercent?: boolean;
 }
 
 function formatTrendSlopeValue(
@@ -258,6 +269,8 @@ function ChartTooltip({
   valueLabel,
   columnFormat,
   trendlineMetadata,
+  totalValue,
+  hideSharePercent,
 }: CustomTooltipProps) {
   if (!active || !payload || payload.length === 0) return null;
   const item = payload[0].payload;
@@ -266,6 +279,26 @@ function ChartTooltip({
     Number.isFinite(item.baselineValue) &&
     (Math.abs(item.baselineValue - item.value) > 1e-6 ||
       item.baselineCount !== item.filteredCount);
+
+  const isBaselineSeries = payload[0]?.dataKey === 'baselineValue';
+  const primarySharePct =
+    !hideSharePercent &&
+    !item.isForecastPoint &&
+    typeof totalValue === 'number' &&
+    (!isBaselineSeries || !hasBaselineDiff)
+      ? computeValueContributionPercent(
+          isBaselineSeries ? item.baselineValue : item.value,
+          totalValue
+        )
+      : null;
+  const baselineSharePct =
+    !hideSharePercent &&
+    !item.isForecastPoint &&
+    hasBaselineDiff &&
+    isBaselineSeries &&
+    typeof totalValue === 'number'
+      ? computeValueContributionPercent(item.baselineValue, totalValue)
+      : null;
 
   const showSlopeMeta = Boolean(trendlineMetadata?.enabled && trendlineMetadata.showSlope);
   const resolvedSlope =
@@ -312,10 +345,20 @@ function ChartTooltip({
             <span className="font-semibold text-slate-900 dark:text-white">
               {formatMetricValue(item.value, aggregation, false, columnFormat)}
             </span>
+            {primarySharePct !== null && (
+              <span className="ml-1.5 font-normal text-slate-500 tabular-nums dark:text-slate-400">
+                ({formatContributionPercent(primarySharePct)})
+              </span>
+            )}
           </p>
           {hasBaselineDiff && (
             <p className="mt-0.5 font-mono text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
               Total: {formatMetricValue(item.baselineValue, aggregation, false, columnFormat)}
+              {baselineSharePct !== null && (
+                <span className="ml-1.5 tabular-nums">
+                  ({formatContributionPercent(baselineSharePct)})
+                </span>
+              )}
             </p>
           )}
         </>
@@ -722,6 +765,13 @@ export function VisualCard({
     dir: 'asc' | 'desc';
   } | null>(null);
   const [isResizing, setIsResizing] = useState(false);
+  const [annotationModalOpen, setAnnotationModalOpen] = useState(false);
+  const [selectedPinId, setSelectedPinId] = useState<string | null>(null);
+  const [newPinPointKey, setNewPinPointKey] = useState<string>('');
+  const [newPinTitle, setNewPinTitle] = useState<string>('');
+  const [newPinText, setNewPinText] = useState<string>('');
+  const [newPinColor, setNewPinColor] = useState<AnnotationPinColor>('indigo');
+  const [editingPinId, setEditingPinId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!editingNote) {
@@ -1091,6 +1141,57 @@ export function VisualCard({
     : (COL_SPAN_CLASSES[visual.colSpan] ?? 'md:col-span-6 lg:col-span-6');
   const gridStroke = rechartsTheme.gridStroke;
   const axisTickColor = rechartsTheme.axisTickColor;
+  const gridlineCfg = resolveGridlineStyle(visual.gridlineStyle);
+
+  const activeChartLabels = useMemo(() => {
+    return new Set((chartData || []).map((d) => d.label));
+  }, [chartData]);
+
+  const availablePointKeys = useMemo(() => {
+    const keys = new Set<string>();
+    if (Array.isArray(chartData)) {
+      for (const d of chartData) {
+        if (d && typeof d.label === 'string' && d.label.trim()) {
+          keys.add(d.label.trim());
+        }
+      }
+    }
+    if (visual.annotations) {
+      for (const a of visual.annotations) {
+        if (a && typeof a.dataPointKey === 'string' && a.dataPointKey.trim()) {
+          keys.add(a.dataPointKey.trim());
+        }
+      }
+    }
+    return Array.from(keys);
+  }, [chartData, visual.annotations]);
+
+  const renderAnnotationReferenceLines = () => {
+    if (visual.showAnnotations === false || !visual.annotations || visual.annotations.length === 0) {
+      return null;
+    }
+    return visual.annotations
+      .filter((ann) => activeChartLabels.has(ann.dataPointKey))
+      .map((ann) => {
+        const pinStyle = resolveAnnotationPinColor(ann.color);
+        return (
+          <ReferenceLine
+            key={`ann_pin_${ann.id}`}
+            x={ann.dataPointKey}
+            stroke={pinStyle.hex}
+            strokeDasharray="3 3"
+            strokeWidth={1.5}
+            label={{
+              value: `📍 ${ann.title || ann.dataPointKey}`,
+              fill: pinStyle.hex,
+              fontSize: 10,
+              position: 'insideTopLeft',
+            }}
+          />
+        );
+      });
+  };
+
   const activeValueTransform = visual.valueTransform ?? 'none';
   const baseValueLabel = activeMeasure
     ? activeMeasure.name
@@ -1226,6 +1327,14 @@ export function VisualCard({
     ]
   );
 
+  const hasKpiData =
+    visual.type === 'kpi' &&
+    baselineRowCount > 0 &&
+    (filteredRowCount > 0 || hasCrossHighlight);
+  const kpiAlert = hasKpiData
+    ? resolveKpiAlertPresentation(kpiResult.value, visual.kpiThresholds, isDark)
+    : null;
+
   const renderChartBody = () => {
     if (!activeAggResult && isComputingWorker) {
       return (
@@ -1265,20 +1374,7 @@ export function VisualCard({
       const sparkGradId = `kpi_spark_${visual.id.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
       const periodComparison =
         (visual.showKpiPeriodComparison ?? true) ? computeKpiPeriodComparison(chartData) : null;
-      const kpiThreshold = evaluateKpiThresholdStatus(kpiResult.value, visual.kpiThresholds);
-      const kpiValueColor = kpiThreshold
-        ? kpiThreshold.status === 'good'
-          ? isDark
-            ? '#34d399'
-            : '#059669'
-          : kpiThreshold.status === 'warn'
-            ? isDark
-              ? '#fbbf24'
-              : '#d97706'
-            : isDark
-              ? '#fb7185'
-              : '#e11d48'
-        : palette.primary;
+      const kpiValueColor = kpiAlert ? kpiAlert.valueColor : palette.primary;
 
       const isKpiCentered = visual.kpiAlignment === 'center';
 
@@ -1303,18 +1399,19 @@ export function VisualCard({
                   of {formattedBaseline}
                 </span>
               )}
-              {kpiThreshold && (
+              {kpiAlert && (
                 <span
-                  aria-label={`KPI status: ${kpiThreshold.label}`}
-                  className={`inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-                    kpiThreshold.status === 'good'
-                      ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
-                      : kpiThreshold.status === 'warn'
-                        ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
-                        : 'bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
-                  }`}
+                  aria-label={`KPI status: ${kpiAlert.label}`}
+                  className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold ${kpiAlert.badgeClass}`}
                 >
-                  {kpiThreshold.label}
+                  {kpiAlert.status === 'good' ? (
+                    <CheckCircle2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  ) : kpiAlert.status === 'warn' ? (
+                    <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <AlertOctagon className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  )}
+                  {kpiAlert.label}
                 </span>
               )}
               {periodComparison && (
@@ -1347,6 +1444,21 @@ export function VisualCard({
                 </span>
               )}
             </div>
+            {kpiAlert?.alertMessage && (
+              <div
+                role="status"
+                className={`mt-1.5 inline-flex max-w-full items-center gap-1.5 rounded-md px-2 py-0.5 text-[11px] font-medium ${kpiAlert.badgeClass} ${
+                  isKpiCentered ? 'mx-auto' : ''
+                }`}
+              >
+                {kpiAlert.status === 'warn' ? (
+                  <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                ) : (
+                  <AlertOctagon className="h-3 w-3 shrink-0" aria-hidden="true" />
+                )}
+                <span className="truncate">{kpiAlert.alertMessage}</span>
+              </div>
+            )}
           </div>
 
           {hasSparkline && (
@@ -1369,6 +1481,8 @@ export function VisualCard({
                         aggregation={visual.aggregation}
                         valueLabel={valueLabel}
                         columnFormat={activeColumnFormat}
+                        totalValue={computeContributionTotal(chartData.map((d) => d.value))}
+                        hideSharePercent={activeValueTransform !== 'none'}
                       />
                     }
                   />
@@ -1648,6 +1762,13 @@ export function VisualCard({
 
       const primaryRgb = hexToRgb(palette.primary);
       const legendGradient = `linear-gradient(90deg, rgba(${primaryRgb.r}, ${primaryRgb.g}, ${primaryRgb.b}, 0.10) 0%, rgba(${primaryRgb.r}, ${primaryRgb.g}, ${primaryRgb.b}, 0.92) 100%)`;
+      const heatmapTotal = computeContributionTotal(
+        heatmapData.cells.filter((c) => c.hasData).map((c) => c.value)
+      );
+      const hoveredHeatmapSharePct =
+        hoveredHeatmapCell && activeValueTransform === 'none'
+          ? computeValueContributionPercent(hoveredHeatmapCell.cell.value, heatmapTotal)
+          : null;
 
       return (
         <div className="flex h-full flex-col">
@@ -1667,6 +1788,11 @@ export function VisualCard({
                       activeColumnFormat
                     )}
                   </span>
+                  {hoveredHeatmapSharePct !== null && (
+                    <span className="ml-1 font-mono text-slate-500 tabular-nums dark:text-slate-400">
+                      ({formatContributionPercent(hoveredHeatmapSharePct)})
+                    </span>
+                  )}
                   <span className="ml-1.5 text-slate-500 tabular-nums dark:text-slate-400">
                     ({hoveredHeatmapCell.cell.count.toLocaleString()}{' '}
                     {hoveredHeatmapCell.cell.count === 1 ? 'row' : 'rows'})
@@ -1866,6 +1992,9 @@ export function VisualCard({
         stackedSeriesKeys,
         stackedMode
       );
+      const stackedGrandTotal = computeContributionTotal(
+        flattenedData.map((r) => Number(r.total ?? 0))
+      );
 
       return (
         <ResponsiveContainer width="100%" height="100%">
@@ -1901,7 +2030,9 @@ export function VisualCard({
                 })}
               </defs>
             )}
-            <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={gridStroke} />
+            {gridlineCfg.visible && (
+              <CartesianGrid strokeDasharray={gridlineCfg.strokeDasharray} vertical={false} stroke={gridStroke} />
+            )}
             <XAxis
               dataKey="label"
               tick={{ fill: axisTickColor, fontSize: 11 }}
@@ -1929,6 +2060,21 @@ export function VisualCard({
               content={({ active, payload }) => {
                 if (!active || !payload || payload.length === 0) return null;
                 const rowMeta = payload[0]?.payload as Record<string, string | number> | undefined;
+                const rowSeriesTotal =
+                  typeof rowMeta?.total === 'number' && rowMeta.total > 0
+                    ? rowMeta.total
+                    : computeContributionTotal(
+                        payload.map((entry) => {
+                          const dataKeyStr = String(entry.dataKey ?? '');
+                          return rowMeta
+                            ? Number(rowMeta[`raw_${dataKeyStr}`] ?? entry.value ?? 0)
+                            : Number(entry.value ?? 0);
+                        })
+                      );
+                const barSharePct =
+                  typeof rowMeta?.total === 'number' && activeValueTransform === 'none'
+                    ? computeValueContributionPercent(rowMeta.total, stackedGrandTotal)
+                    : null;
                 return (
                   <div className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs shadow-sm dark:border-slate-700 dark:bg-slate-900">
                     <p className="font-medium text-slate-900 dark:text-slate-100">
@@ -1939,6 +2085,11 @@ export function VisualCard({
                         const dataKeyStr = String(entry.dataKey ?? '');
                         const rawVal = rowMeta ? Number(rowMeta[`raw_${dataKeyStr}`] ?? 0) : 0;
                         const pctVal = Number(entry.value ?? 0);
+                        const seriesVal = Number(entry.value ?? 0);
+                        const seriesSharePct =
+                          !isPercentStacked && activeValueTransform === 'none'
+                            ? computeValueContributionPercent(seriesVal, rowSeriesTotal)
+                            : null;
                         return (
                           <p
                             key={String(entry.name)}
@@ -1963,12 +2114,19 @@ export function VisualCard({
                                   </span>
                                 </>
                               ) : (
-                                formatMetricValue(
-                                  Number(entry.value ?? 0),
-                                  visual.aggregation,
-                                  false,
-                                  activeColumnFormat
-                                )
+                                <>
+                                  {formatMetricValue(
+                                    seriesVal,
+                                    visual.aggregation,
+                                    false,
+                                    activeColumnFormat
+                                  )}
+                                  {seriesSharePct !== null && (
+                                    <span className="ml-1.5 font-normal text-slate-500 dark:text-slate-400">
+                                      ({formatContributionPercent(seriesSharePct)})
+                                    </span>
+                                  )}
+                                </>
                               )}
                             </span>
                           </p>
@@ -1986,6 +2144,11 @@ export function VisualCard({
                             activeColumnFormat
                           )}
                         </span>
+                        {barSharePct !== null && (
+                          <span className="ml-1.5 font-normal text-slate-500 dark:text-slate-400">
+                            ({formatContributionPercent(barSharePct)})
+                          </span>
+                        )}
                       </p>
                     )}
                   </div>
@@ -2092,6 +2255,8 @@ export function VisualCard({
 
       const lineColor =
         palette.colors.find((c) => c !== palette.primary) ?? rechartsTheme.trendStroke;
+      const comboBarTotal = computeContributionTotal(comboData.map((d) => d.barValue));
+      const comboLineTotal = computeContributionTotal(comboData.map((d) => d.lineValue));
 
       return (
         <ResponsiveContainer width="100%" height="100%">
@@ -2161,6 +2326,14 @@ export function VisualCard({
                   hasCrossHighlight &&
                   (Math.abs(d.baselineBarValue - d.barValue) > 1e-6 ||
                     Math.abs(d.baselineLineValue - d.lineValue) > 1e-6);
+                const barSharePct =
+                  activeValueTransform === 'none'
+                    ? computeValueContributionPercent(d.barValue, comboBarTotal)
+                    : null;
+                const lineSharePct =
+                  activeValueTransform === 'none'
+                    ? computeValueContributionPercent(d.lineValue, comboLineTotal)
+                    : null;
                 return (
                   <div className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs shadow-sm dark:border-slate-700 dark:bg-slate-900">
                     <p className="font-medium text-slate-900 dark:text-slate-100">{d.label}</p>
@@ -2169,6 +2342,11 @@ export function VisualCard({
                       <span className="font-semibold text-slate-900 dark:text-white">
                         {formatMetricValue(d.barValue, visual.aggregation, false, activeColumnFormat)}
                       </span>
+                      {barSharePct !== null && (
+                        <span className="ml-1.5 font-normal text-slate-500 dark:text-slate-400">
+                          ({formatContributionPercent(barSharePct)})
+                        </span>
+                      )}
                       {hasDiff && (
                         <span className="ml-1 text-[10px] text-slate-400">
                           (of {formatMetricValue(d.baselineBarValue, visual.aggregation, true, activeColumnFormat)})
@@ -2185,6 +2363,11 @@ export function VisualCard({
                           activeSecondaryColumnFormat
                         )}
                       </span>
+                      {lineSharePct !== null && (
+                        <span className="ml-1.5 font-normal text-slate-500 dark:text-slate-400">
+                          ({formatContributionPercent(lineSharePct)})
+                        </span>
+                      )}
                       {hasDiff && (
                         <span className="ml-1 text-[10px] text-slate-400">
                           (of{' '}
@@ -2369,6 +2552,8 @@ export function VisualCard({
         : null;
       const quadrantLineColor = isDark ? '#94a3b8' : '#64748b';
       const scatterDotRadius = resolveScatterDotRadius(visual.scatterDotSize);
+      const scatterXTotal = computeContributionTotal(scatterData.map((d) => d.x));
+      const scatterYTotal = computeContributionTotal(scatterData.map((d) => d.y));
 
       return (
         <ResponsiveContainer width="100%" height="100%">
@@ -2440,6 +2625,8 @@ export function VisualCard({
               content={({ active, payload }) => {
                 if (!active || !payload || payload.length === 0) return null;
                 const pt = payload[0].payload as ScatterPointDatum;
+                const xSharePct = computeValueContributionPercent(pt.x, scatterXTotal);
+                const ySharePct = computeValueContributionPercent(pt.y, scatterYTotal);
                 return (
                   <div className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs shadow-sm dark:border-slate-700 dark:bg-slate-900">
                     <p className="font-medium text-slate-900 dark:text-slate-100">{pt.label}</p>
@@ -2448,6 +2635,11 @@ export function VisualCard({
                       <span className="font-semibold text-slate-900 dark:text-white">
                         {formatMetricValue(pt.x, visual.aggregation, false, activeColumnFormat)}
                       </span>
+                      {xSharePct !== null && (
+                        <span className="ml-1.5 font-normal text-slate-500 dark:text-slate-400">
+                          ({formatContributionPercent(xSharePct)})
+                        </span>
+                      )}
                     </p>
                     <p className="mt-0.5 font-mono text-slate-700 tabular-nums dark:text-slate-300">
                       {resolvedSecondaryValueField}:{' '}
@@ -2459,6 +2651,11 @@ export function VisualCard({
                           columnFormats[resolvedSecondaryValueField]
                         )}
                       </span>
+                      {ySharePct !== null && (
+                        <span className="ml-1.5 font-normal text-slate-500 dark:text-slate-400">
+                          ({formatContributionPercent(ySharePct)})
+                        </span>
+                      )}
                     </p>
                     {quadrantMeans && (
                       <p className="mt-1 text-[11px] font-medium text-sky-700 dark:text-sky-400">
@@ -2545,6 +2742,10 @@ export function VisualCard({
         );
       }
 
+      const waterfallStepTotal = computeContributionTotal(
+        waterfallData.filter((w) => !w.isTotal).map((w) => w.delta)
+      );
+
       return (
         <ResponsiveContainer width="100%" height="100%">
           <BarChart key={chartMotionKey} data={waterfallData} margin={{ top: 10, right: 12, left: 4, bottom: 20 }}>
@@ -2574,6 +2775,10 @@ export function VisualCard({
               content={({ active, payload }) => {
                 if (!active || !payload || payload.length === 0) return null;
                 const d = payload[0].payload as WaterfallDatum;
+                const stepSharePct =
+                  !d.isTotal && activeValueTransform === 'none'
+                    ? computeValueContributionPercent(d.delta, waterfallStepTotal)
+                    : null;
                 return (
                   <div className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs shadow-sm dark:border-slate-700 dark:bg-slate-900">
                     <p className="font-medium text-slate-900 dark:text-slate-100">{d.label}</p>
@@ -2582,6 +2787,11 @@ export function VisualCard({
                       <span className="font-semibold text-slate-900 dark:text-white">
                         {formatMetricValue(d.delta, visual.aggregation, false, activeColumnFormat)}
                       </span>
+                      {stepSharePct !== null && (
+                        <span className="ml-1.5 font-normal text-slate-500 dark:text-slate-400">
+                          ({formatContributionPercent(stepSharePct)})
+                        </span>
+                      )}
                     </p>
                     {!d.isTotal && (
                       <p className="mt-0.5 font-mono text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
@@ -2700,6 +2910,10 @@ export function VisualCard({
                 const baseVal = Number(item.baselineValue ?? val);
                 const hasDiff =
                   hasCrossHighlight && Math.abs(baseVal - val) > 1e-6;
+                const sharePct =
+                  activeValueTransform === 'none'
+                    ? computeValueContributionPercent(val, treemapTotal)
+                    : null;
                 return (
                   <div className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs shadow-sm dark:border-slate-700 dark:bg-slate-900">
                     <p className="font-medium text-slate-900 dark:text-slate-100">{item.name}</p>
@@ -2708,12 +2922,12 @@ export function VisualCard({
                       <span className="font-semibold text-slate-900 dark:text-white">
                         {formatMetricValue(val, visual.aggregation, false, activeColumnFormat)}
                       </span>
+                      {sharePct !== null && (
+                        <span className="ml-1.5 font-normal text-slate-500 dark:text-slate-400">
+                          ({formatContributionPercent(sharePct)})
+                        </span>
+                      )}
                     </p>
-                    {showTreemapPercent && item.shareLabel && (
-                      <p className="mt-0.5 font-mono text-[11px] text-sky-700 tabular-nums dark:text-sky-400">
-                        Share: {item.shareLabel}
-                      </p>
-                    )}
                     {hasDiff && (
                       <p className="mt-0.5 font-mono text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
                         Total:{' '}
@@ -2771,6 +2985,8 @@ export function VisualCard({
                   aggregation={visual.aggregation}
                   valueLabel={valueLabel}
                   columnFormat={activeColumnFormat}
+                  totalValue={computeContributionTotal(renderedFunnelNodes.map((d) => d.value))}
+                  hideSharePercent={activeValueTransform !== 'none'}
                 />
               }
             />
@@ -2887,6 +3103,8 @@ export function VisualCard({
                     aggregation={visual.aggregation}
                     valueLabel={valueLabel}
                     columnFormat={activeColumnFormat}
+                    totalValue={computeContributionTotal(paretoData.map((d) => d.value))}
+                    hideSharePercent={activeValueTransform !== 'none'}
                   />
                 }
               />
@@ -3105,6 +3323,8 @@ export function VisualCard({
                   aggregation={visual.aggregation}
                   valueLabel={valueLabel}
                   columnFormat={activeColumnFormat}
+                  totalValue={computeContributionTotal(chartData.map((d) => d.value))}
+                  hideSharePercent={activeValueTransform !== 'none'}
                 />
               }
             />
@@ -3292,6 +3512,8 @@ export function VisualCard({
                   aggregation={visual.aggregation}
                   valueLabel={valueLabel}
                   columnFormat={activeColumnFormat}
+                  totalValue={computeContributionTotal(slicedBarData.map((d) => d.value))}
+                  hideSharePercent={activeValueTransform !== 'none'}
                 />
               }
             />
@@ -3746,6 +3968,8 @@ export function VisualCard({
                         valueLabel={valueLabel}
                         columnFormat={activeColumnFormat}
                         trendlineMetadata={trendlineTooltipMetadata}
+                        totalValue={computeContributionTotal(chartData.map((d) => d.value))}
+                        hideSharePercent={activeValueTransform !== 'none'}
                       />
                     }
                   />
@@ -4188,6 +4412,12 @@ export function VisualCard({
                       aggregation={visual.aggregation}
                       valueLabel={valueLabel}
                       columnFormat={activeColumnFormat}
+                      totalValue={computeContributionTotal(
+                        pieData.map((d) =>
+                          pieDataKey === 'baselineValue' ? d.baselineValue : d.value
+                        )
+                      )}
+                      hideSharePercent={activeValueTransform !== 'none'}
                     />
                   }
                 />
@@ -4934,7 +5164,11 @@ export function VisualCard({
     );
   };
 
-  const bgOpacityPct = Math.max(0, Math.min(100, visual.backgroundOpacity ?? 100));
+  const cardSurface = resolveCardSurfaceStyle(visual.cardSurfaceStyle, isDark);
+  const bgOpacityPct =
+    typeof visual.backgroundOpacity === 'number' && Number.isFinite(visual.backgroundOpacity)
+      ? Math.max(0, Math.min(100, visual.backgroundOpacity))
+      : Math.round(cardSurface.defaultBgAlpha * 100);
   const bgAlpha = bgOpacityPct / 100;
   const cardBackgroundColor = isDark
     ? `rgba(15, 23, 42, ${bgAlpha})`
@@ -4996,19 +5230,24 @@ export function VisualCard({
         onDropOnCard(visual.id, e.clientX);
       }}
       onAnimationEnd={() => setHasEntered(true)}
-      className={`group relative col-span-12 flex min-w-0 flex-col rounded-xl border transition-shadow focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:outline-none ${isFocused ? 'w-full' : colSpanClass} ${
+      className={`group relative col-span-12 flex min-w-0 flex-col rounded-xl border transition-all focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:outline-none ${isFocused ? 'w-full' : colSpanClass} ${
         !hasEntered && !isBeingDragged && !isFocused ? 'animate-visual-enter' : ''
-      } ${
+      } ${cardSurface.containerClass} ${
         isDragTarget
           ? 'border-blue-500 ring-2 ring-blue-500/30'
           : isSelected && !isFocused
             ? 'border-blue-500 ring-1 ring-blue-500/40 dark:border-blue-400'
-            : 'border-slate-200 hover:border-slate-300 dark:border-slate-800 dark:hover:border-slate-700'
+            : kpiAlert?.cardBorderClass
+              ? kpiAlert.cardBorderClass
+              : ''
       } ${isBeingDragged ? 'opacity-50' : ''} ${isResizing ? 'select-none' : ''}`}
       style={
         {
           height: `${visual.height}px`,
           backgroundColor: cardBackgroundColor,
+          ...(kpiAlert?.cardTintStyle
+            ? { backgroundImage: `linear-gradient(${kpiAlert.cardTintStyle}, ${kpiAlert.cardTintStyle})` }
+            : {}),
           ...(!hasEntered && !isFocused && entranceDelayMs > 0
             ? { animationDelay: `${entranceDelayMs}ms` }
             : {}),
@@ -5018,11 +5257,13 @@ export function VisualCard({
         } as React.CSSProperties
       }
     >
-      {visual.showCardAccent && (
+      {(visual.showCardAccent || kpiAlert?.showTopAccent) && (
         <div
           aria-hidden="true"
           className="h-[3px] w-full shrink-0 rounded-t-xl"
-          style={{ backgroundColor: palette.primary }}
+          style={{
+            backgroundColor: kpiAlert?.showTopAccent ? kpiAlert.accentColor : palette.primary,
+          }}
         />
       )}
       {/* Visual header (drag handle + editable title + actions) */}

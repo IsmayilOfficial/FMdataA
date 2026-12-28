@@ -1,5 +1,6 @@
 import {
   Activity,
+  AlertTriangle,
   BarChart2,
   BarChart3,
   CheckCircle2,
@@ -26,10 +27,13 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AggregationType,
   BarCornerStyle,
+  CardSurfaceStyle,
+  ChartGridlineStyle,
   ColumnNumberFormat,
   ColumnSchema,
   DateGranularity,
   DonutThickness,
+  KpiAlertHighlightMode,
   KpiAlignment,
   LineCurveType,
   LineStrokeWeight,
@@ -71,6 +75,7 @@ interface SettingsPanelProps {
   onCloseDrawer?: () => void;
   onUpdateColumnFormat?: (columnName: string, format: ColumnNumberFormat | null) => void;
   onUpdateVisual: (visualId: string, patch: Partial<VisualConfig>) => void;
+  onApplySurfaceStyleToPage?: (surfaceStyle: CardSurfaceStyle) => void;
   onQuickCreateVisual: (type: VisualType) => void;
   onDuplicateVisual: (visualId: string) => void;
   onLogTrendSlope?: (visual: VisualConfig) => LoggedTrendSlopeSummary | void;
@@ -116,6 +121,7 @@ export function SettingsPanel({
   onCloseDrawer,
   onUpdateColumnFormat,
   onUpdateVisual,
+  onApplySurfaceStyleToPage,
   onQuickCreateVisual,
   onDuplicateVisual,
   onLogTrendSlope,
@@ -2558,13 +2564,15 @@ export function SettingsPanel({
               </p>
             </div>
 
-            <div className="space-y-2 rounded-md border border-slate-200 p-2.5 dark:border-slate-700">
+            <div className="space-y-2.5 rounded-md border border-slate-200 p-2.5 dark:border-slate-700">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                  Color thresholds
+                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">
+                  <AlertTriangle className="h-3.5 w-3.5 text-amber-500" aria-hidden="true" />
+                  Threshold warning alerts
                 </span>
                 {(selectedVisual.kpiThresholds?.goodAbove !== undefined ||
-                  selectedVisual.kpiThresholds?.warnAbove !== undefined) && (
+                  selectedVisual.kpiThresholds?.warnAbove !== undefined ||
+                  Boolean(selectedVisual.kpiThresholds?.alertMessage?.trim())) && (
                   <button
                     type="button"
                     onClick={() =>
@@ -2576,13 +2584,55 @@ export function SettingsPanel({
                   </button>
                 )}
               </div>
+
+              <div>
+                <span className="mb-1 block text-[11px] text-slate-500 dark:text-slate-400">
+                  Trigger alert when metric
+                </span>
+                <div
+                  role="group"
+                  aria-label="KPI threshold alert direction"
+                  className="grid grid-cols-2 gap-1 rounded-md bg-slate-100 p-0.5 dark:bg-slate-800"
+                >
+                  {[
+                    { invert: false, label: 'Falls below' },
+                    { invert: true, label: 'Exceeds limit' },
+                  ].map((opt) => {
+                    const active = Boolean(selectedVisual.kpiThresholds?.invertDirection) === opt.invert;
+                    return (
+                      <button
+                        key={opt.label}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => {
+                          const current = selectedVisual.kpiThresholds;
+                          onUpdateVisual(selectedVisual.id, {
+                            kpiThresholds: {
+                              ...current,
+                              invertDirection: opt.invert,
+                            },
+                          });
+                        }}
+                        className={`rounded px-2 py-1 text-[11px] font-medium transition-colors ${
+                          active
+                            ? 'bg-white text-slate-900 shadow-2xs dark:bg-slate-700 dark:text-white'
+                            : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               <div className="grid grid-cols-2 gap-2">
                 <div>
                   <label
                     htmlFor="vis-kpi-good-threshold"
                     className="mb-1 block text-[11px] text-emerald-700 dark:text-emerald-400"
                   >
-                    {selectedVisual.kpiThresholds?.invertDirection ? 'Good (<=)' : 'Good (>=)'}
+                    {selectedVisual.kpiThresholds?.invertDirection ? 'Safe (<=)' : 'Target (>=)'}
                   </label>
                   <input
                     id="vis-kpi-good-threshold"
@@ -2598,12 +2648,16 @@ export function SettingsPanel({
                         goodAbove: num,
                       };
                       const empty =
-                        next.goodAbove === undefined && next.warnAbove === undefined;
+                        next.goodAbove === undefined &&
+                        next.warnAbove === undefined &&
+                        !next.alertMessage?.trim();
                       onUpdateVisual(selectedVisual.id, {
                         kpiThresholds: empty ? undefined : next,
                       });
                     }}
-                    placeholder="e.g. 10000"
+                    placeholder={
+                      selectedVisual.kpiThresholds?.invertDirection ? 'e.g. 500' : 'e.g. 10000'
+                    }
                     className="w-full rounded border border-slate-200 bg-white px-2 py-1 text-xs text-slate-900 placeholder:text-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                   />
                 </div>
@@ -2628,32 +2682,104 @@ export function SettingsPanel({
                         warnAbove: num,
                       };
                       const empty =
-                        next.goodAbove === undefined && next.warnAbove === undefined;
+                        next.goodAbove === undefined &&
+                        next.warnAbove === undefined &&
+                        !next.alertMessage?.trim();
                       onUpdateVisual(selectedVisual.id, {
                         kpiThresholds: empty ? undefined : next,
                       });
                     }}
-                    placeholder="e.g. 5000"
+                    placeholder={
+                      selectedVisual.kpiThresholds?.invertDirection ? 'e.g. 1000' : 'e.g. 5000'
+                    }
                     className="w-full rounded border border-slate-200 bg-white px-2 py-1 text-xs text-slate-900 placeholder:text-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                   />
                 </div>
               </div>
-              <label className="flex cursor-pointer items-center justify-between text-[11px] text-slate-600 dark:text-slate-300">
-                <span>Lower is better (e.g. cost, churn)</span>
+              <p className="text-[10px] text-slate-400 dark:text-slate-500">
+                {selectedVisual.kpiThresholds?.invertDirection
+                  ? 'Values above Warn trigger a critical red highlight; between Safe and Warn trigger amber.'
+                  : 'Values below Warn trigger a critical red highlight; between Warn and Target trigger amber.'}
+              </p>
+
+              <div>
+                <span className="mb-1 block text-[11px] text-slate-500 dark:text-slate-400">
+                  Highlight style
+                </span>
+                <div
+                  role="group"
+                  aria-label="KPI alert highlight style"
+                  className="grid grid-cols-3 gap-1 rounded-md bg-slate-100 p-0.5 dark:bg-slate-800"
+                >
+                  {(
+                    [
+                      { id: 'card', label: 'Card' },
+                      { id: 'accent', label: 'Accent' },
+                      { id: 'badge', label: 'Badge' },
+                    ] as Array<{ id: KpiAlertHighlightMode; label: string }>
+                  ).map((opt) => {
+                    const active =
+                      (selectedVisual.kpiThresholds?.highlightMode ?? 'card') === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() =>
+                          onUpdateVisual(selectedVisual.id, {
+                            kpiThresholds: {
+                              ...selectedVisual.kpiThresholds,
+                              highlightMode: opt.id,
+                            },
+                          })
+                        }
+                        className={`rounded px-2 py-1 text-[11px] font-medium transition-colors ${
+                          active
+                            ? 'bg-white text-slate-900 shadow-2xs dark:bg-slate-700 dark:text-white'
+                            : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="vis-kpi-alert-message"
+                  className="mb-1 block text-[11px] text-slate-500 dark:text-slate-400"
+                >
+                  Alert banner message (optional)
+                </label>
                 <input
-                  type="checkbox"
-                  checked={Boolean(selectedVisual.kpiThresholds?.invertDirection)}
-                  onChange={(e) =>
+                  id="vis-kpi-alert-message"
+                  type="text"
+                  maxLength={80}
+                  value={selectedVisual.kpiThresholds?.alertMessage ?? ''}
+                  onChange={(e) => {
+                    const msg = e.target.value;
+                    const next = {
+                      ...selectedVisual.kpiThresholds,
+                      alertMessage: msg || undefined,
+                    };
+                    const empty =
+                      next.goodAbove === undefined &&
+                      next.warnAbove === undefined &&
+                      !next.alertMessage?.trim();
                     onUpdateVisual(selectedVisual.id, {
-                      kpiThresholds: {
-                        ...selectedVisual.kpiThresholds,
-                        invertDirection: e.target.checked,
-                      },
-                    })
+                      kpiThresholds: empty ? undefined : next,
+                    });
+                  }}
+                  placeholder={
+                    selectedVisual.kpiThresholds?.invertDirection
+                      ? 'e.g. Limit exceeded — review spend'
+                      : 'e.g. Below goal — action needed'
                   }
-                  className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                  className="w-full rounded border border-slate-200 bg-white px-2 py-1 text-xs text-slate-900 placeholder:text-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                 />
-              </label>
+              </div>
             </div>
           </div>
         )}
@@ -3944,6 +4070,101 @@ export function SettingsPanel({
                     style={{ backgroundColor: pal.primary }}
                   />
                   <span className="truncate text-[11px]">{pal.label.split(' ')[1] ?? pal.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Card Surface Style (Flat, Elevated, Glassmorphism) */}
+        <div>
+          <div className="mb-1.5 flex items-center justify-between text-xs font-medium text-slate-700 dark:text-slate-300">
+            <span>Card surface style</span>
+            {onApplySurfaceStyleToPage && (
+              <button
+                type="button"
+                onClick={() =>
+                  onApplySurfaceStyleToPage(selectedVisual.cardSurfaceStyle ?? 'flat')
+                }
+                title="Apply this surface style to all visual cards on the active page"
+                className="text-[11px] font-medium text-blue-600 hover:underline dark:text-blue-400"
+              >
+                Apply to page
+              </button>
+            )}
+          </div>
+          <div
+            role="group"
+            aria-label="Card surface style"
+            className="grid grid-cols-3 gap-1 rounded-md bg-slate-100 p-0.5 dark:bg-slate-800"
+          >
+            {(
+              [
+                { id: 'flat', label: 'Flat' },
+                { id: 'elevated', label: 'Elevated' },
+                { id: 'glass', label: 'Glass' },
+              ] as Array<{ id: CardSurfaceStyle; label: string }>
+            ).map((opt) => {
+              const active = (selectedVisual.cardSurfaceStyle ?? 'flat') === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() =>
+                    onUpdateVisual(selectedVisual.id, {
+                      cardSurfaceStyle: opt.id,
+                    })
+                  }
+                  className={`rounded px-2 py-1 text-[11px] font-medium transition-colors ${
+                    active
+                      ? 'bg-white text-slate-900 shadow-2xs dark:bg-slate-700 dark:text-white'
+                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Chart Gridline Style */}
+        <div>
+          <div className="mb-1.5 flex items-center justify-between text-xs font-medium text-slate-700 dark:text-slate-300">
+            <span>Chart gridline style</span>
+          </div>
+          <div
+            role="group"
+            aria-label="Chart gridline style"
+            className="grid grid-cols-4 gap-1 rounded-md bg-slate-100 p-0.5 dark:bg-slate-800"
+          >
+            {(
+              [
+                { id: 'dashed', label: 'Dashed' },
+                { id: 'dotted', label: 'Dotted' },
+                { id: 'solid', label: 'Solid' },
+                { id: 'none', label: 'None' },
+              ] as Array<{ id: ChartGridlineStyle; label: string }>
+            ).map((opt) => {
+              const active = (selectedVisual.gridlineStyle ?? 'dashed') === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() =>
+                    onUpdateVisual(selectedVisual.id, {
+                      gridlineStyle: opt.id,
+                    })
+                  }
+                  className={`rounded px-1 py-1 text-[10px] font-medium transition-colors ${
+                    active
+                      ? 'bg-white text-slate-900 shadow-2xs dark:bg-slate-700 dark:text-white'
+                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                  }`}
+                >
+                  {opt.label}
                 </button>
               );
             })}

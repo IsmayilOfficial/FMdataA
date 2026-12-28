@@ -1,8 +1,12 @@
 import {
   type AggregationType,
+  type AnnotationPinColor,
   type BarCornerStyle,
+  type CardSurfaceStyle,
+  type ChartGridlineStyle,
   type ColumnNumberFormat,
   type DonutThickness,
+  type KpiAlertHighlightMode,
   type KpiThresholdsConfig,
   type LineCurveType,
   type LineStrokeWeight,
@@ -101,6 +105,11 @@ export function evaluateKpiThresholdStatus(
   if (good === undefined && warn === undefined) return null;
 
   if (thresholds.invertDirection) {
+    if (good === undefined && warn !== undefined) {
+      return value <= warn
+        ? { status: 'good', label: 'On Target' }
+        : { status: 'warn', label: 'Warning' };
+    }
     if (good !== undefined && value <= good) {
       return { status: 'good', label: 'On Target' };
     }
@@ -110,6 +119,11 @@ export function evaluateKpiThresholdStatus(
     return { status: 'bad', label: 'Above Target' };
   }
 
+  if (good === undefined && warn !== undefined) {
+    return value >= warn
+      ? { status: 'good', label: 'On Target' }
+      : { status: 'warn', label: 'Warning' };
+  }
   if (good !== undefined && value >= good) {
     return { status: 'good', label: 'On Target' };
   }
@@ -117,6 +131,109 @@ export function evaluateKpiThresholdStatus(
     return { status: 'warn', label: 'Warning' };
   }
   return { status: 'bad', label: 'Below Target' };
+}
+
+export interface KpiAlertPresentation {
+  status: 'good' | 'warn' | 'bad';
+  label: string;
+  isTriggered: boolean;
+  highlightMode: KpiAlertHighlightMode;
+  alertMessage: string | null;
+  valueColor: string;
+  accentColor: string;
+  showTopAccent: boolean;
+  cardBorderClass: string;
+  cardTintStyle: string | undefined;
+  badgeClass: string;
+}
+
+/**
+ * Resolves full visual alert highlight styling (value color, badge classes, card border/ring,
+ * background tint, and top accent stripe) for a KPI card based on configured thresholds.
+ */
+export function resolveKpiAlertPresentation(
+  value: number,
+  thresholds: KpiThresholdsConfig | undefined,
+  isDark: boolean
+): KpiAlertPresentation | null {
+  const evaluation = evaluateKpiThresholdStatus(value, thresholds);
+  if (!evaluation) return null;
+
+  const highlightMode: KpiAlertHighlightMode = thresholds?.highlightMode ?? 'card';
+  const isTriggered = evaluation.status === 'warn' || evaluation.status === 'bad';
+  const trimmedMsg = thresholds?.alertMessage?.trim();
+  const alertMessage = isTriggered && trimmedMsg ? trimmedMsg : null;
+  const showCardFrame = highlightMode === 'card' || highlightMode === 'accent';
+
+  if (evaluation.status === 'good') {
+    return {
+      status: 'good',
+      label: evaluation.label,
+      isTriggered: false,
+      highlightMode,
+      alertMessage: null,
+      valueColor: isDark ? '#34d399' : '#059669',
+      accentColor: isDark ? '#10b981' : '#059669',
+      showTopAccent: showCardFrame,
+      cardBorderClass: showCardFrame
+        ? 'border-emerald-300/90 hover:border-emerald-400 dark:border-emerald-700/70 dark:hover:border-emerald-600'
+        : '',
+      cardTintStyle:
+        highlightMode === 'card'
+          ? isDark
+            ? 'rgba(16, 185, 129, 0.08)'
+            : 'rgba(16, 185, 129, 0.045)'
+          : undefined,
+      badgeClass:
+        'border border-emerald-200/80 bg-emerald-50 text-emerald-700 dark:border-emerald-800/70 dark:bg-emerald-950/60 dark:text-emerald-300',
+    };
+  }
+
+  if (evaluation.status === 'warn') {
+    return {
+      status: 'warn',
+      label: evaluation.label,
+      isTriggered: true,
+      highlightMode,
+      alertMessage,
+      valueColor: isDark ? '#fbbf24' : '#d97706',
+      accentColor: isDark ? '#f59e0b' : '#d97706',
+      showTopAccent: showCardFrame,
+      cardBorderClass: showCardFrame
+        ? 'border-amber-400/90 ring-1 ring-amber-400/30 hover:border-amber-500 dark:border-amber-500/75 dark:ring-amber-500/25 dark:hover:border-amber-400'
+        : '',
+      cardTintStyle:
+        highlightMode === 'card'
+          ? isDark
+            ? 'rgba(245, 158, 11, 0.12)'
+            : 'rgba(245, 158, 11, 0.075)'
+          : undefined,
+      badgeClass:
+        'border border-amber-300/80 bg-amber-100/90 text-amber-800 dark:border-amber-700/70 dark:bg-amber-950/70 dark:text-amber-300',
+    };
+  }
+
+  return {
+    status: 'bad',
+    label: evaluation.label,
+    isTriggered: true,
+    highlightMode,
+    alertMessage,
+    valueColor: isDark ? '#fb7185' : '#e11d48',
+    accentColor: isDark ? '#f43f5e' : '#e11d48',
+    showTopAccent: showCardFrame,
+    cardBorderClass: showCardFrame
+      ? 'border-rose-400/90 ring-1 ring-rose-500/30 hover:border-rose-500 dark:border-rose-500/75 dark:ring-rose-500/25 dark:hover:border-rose-400'
+      : '',
+    cardTintStyle:
+      highlightMode === 'card'
+        ? isDark
+          ? 'rgba(244, 63, 94, 0.13)'
+          : 'rgba(244, 63, 94, 0.07)'
+        : undefined,
+    badgeClass:
+      'border border-rose-300/80 bg-rose-100/90 text-rose-800 dark:border-rose-700/70 dark:bg-rose-950/70 dark:text-rose-300',
+  };
 }
 
 /**
@@ -615,9 +732,185 @@ export function resolveDonutInnerRadius(thickness: DonutThickness | undefined): 
   return '52%';
 }
 
+/**
+ * Sums finite positive values to form a safe denominator for percentage contribution tooltips.
+ */
+export function computeContributionTotal(values: number[]): number {
+  let sum = 0;
+  for (const v of values) {
+    if (Number.isFinite(v) && v > 0) {
+      sum += v;
+    }
+  }
+  return sum;
+}
 
+/**
+ * Computes the percentage share (0..100+) of a non-negative finite value relative to a positive total.
+ * Returns null for negative values, non-finite inputs, or non-positive totals.
+ */
+export function computeValueContributionPercent(value: number, total: number): number | null {
+  if (!Number.isFinite(value) || !Number.isFinite(total) || total <= 1e-12 || value < 0) {
+    return null;
+  }
+  return (value / total) * 100;
+}
 
+/**
+ * Formats a contribution percentage for tooltip display, using '<0.1%' for tiny positive shares.
+ */
+export function formatContributionPercent(pct: number): string {
+  if (!Number.isFinite(pct) || pct <= 0) return '0.0%';
+  if (pct < 0.1) return '<0.1%';
+  return `${pct.toFixed(1)}%`;
+}
 
+export interface CardSurfaceAppearance {
+  surfaceStyle: CardSurfaceStyle;
+  containerClass: string;
+  defaultBgAlpha: number;
+}
 
+/**
+ * Resolves surface style appearance (flat, elevated, glassmorphism) for dashboard visual cards.
+ */
+export function resolveCardSurfaceStyle(
+  style: CardSurfaceStyle | undefined,
+  isDark: boolean
+): CardSurfaceAppearance {
+  const surfaceStyle: CardSurfaceStyle = style === 'elevated' || style === 'glass' ? style : 'flat';
 
+  if (surfaceStyle === 'elevated') {
+    return {
+      surfaceStyle,
+      containerClass: isDark
+        ? 'shadow-xl shadow-black/45 border-slate-700/80 hover:border-slate-600 hover:shadow-black/60'
+        : 'shadow-lg shadow-slate-200/85 border-slate-200/90 hover:border-slate-300 hover:shadow-xl hover:shadow-slate-300/60',
+      defaultBgAlpha: 1,
+    };
+  }
+
+  if (surfaceStyle === 'glass') {
+    return {
+      surfaceStyle,
+      containerClass: isDark
+        ? 'backdrop-blur-md shadow-md shadow-black/25 border-slate-700/60 hover:border-slate-600/80'
+        : 'backdrop-blur-md shadow-sm shadow-slate-200/50 border-white/80 hover:border-white',
+      defaultBgAlpha: isDark ? 0.65 : 0.72,
+    };
+  }
+
+  // flat (default)
+  return {
+    surfaceStyle: 'flat',
+    containerClass: isDark
+      ? 'border-slate-800 hover:border-slate-700'
+      : 'border-slate-200 hover:border-slate-300',
+    defaultBgAlpha: 1,
+  };
+}
+
+export const DEFAULT_PRESENTATION_INTERVALS = [5, 10, 15, 20, 30, 45, 60] as const;
+
+/**
+ * Validates and clamps a slideshow auto-advance interval between 3 and 300 seconds.
+ */
+export function clampPresentationInterval(seconds: number, fallback = 20): number {
+  if (!Number.isFinite(seconds)) return fallback;
+  return Math.max(3, Math.min(300, Math.round(seconds)));
+}
+
+export interface GridlineStyleConfig {
+  style: ChartGridlineStyle;
+  strokeDasharray?: string;
+  visible: boolean;
+  label: string;
+}
+
+export function resolveGridlineStyle(style?: ChartGridlineStyle): GridlineStyleConfig {
+  switch (style) {
+    case 'dotted':
+      return { style: 'dotted', strokeDasharray: '2 3', visible: true, label: 'Dotted' };
+    case 'solid':
+      return { style: 'solid', strokeDasharray: undefined, visible: true, label: 'Solid' };
+    case 'none':
+      return { style: 'none', strokeDasharray: undefined, visible: false, label: 'None' };
+    case 'dashed':
+    default:
+      return { style: 'dashed', strokeDasharray: '3 3', visible: true, label: 'Dashed' };
+  }
+}
+
+export interface AnnotationPinStyle {
+  color: AnnotationPinColor;
+  label: string;
+  hex: string;
+  badgeClass: string;
+  pinClass: string;
+  borderClass: string;
+}
+
+export const ANNOTATION_PIN_COLORS: Record<AnnotationPinColor, AnnotationPinStyle> = {
+  indigo: {
+    color: 'indigo',
+    label: 'Indigo',
+    hex: '#6366f1',
+    badgeClass:
+      'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800/60',
+    pinClass: 'text-indigo-600 dark:text-indigo-400',
+    borderClass: 'border-indigo-300 dark:border-indigo-700',
+  },
+  amber: {
+    color: 'amber',
+    label: 'Amber',
+    hex: '#f59e0b',
+    badgeClass:
+      'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300 border-amber-200 dark:border-amber-800/60',
+    pinClass: 'text-amber-600 dark:text-amber-400',
+    borderClass: 'border-amber-300 dark:border-amber-700',
+  },
+  emerald: {
+    color: 'emerald',
+    label: 'Emerald',
+    hex: '#10b981',
+    badgeClass:
+      'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/60',
+    pinClass: 'text-emerald-600 dark:text-emerald-400',
+    borderClass: 'border-emerald-300 dark:border-emerald-700',
+  },
+  rose: {
+    color: 'rose',
+    label: 'Rose',
+    hex: '#f43f5e',
+    badgeClass:
+      'bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300 border-rose-200 dark:border-rose-800/60',
+    pinClass: 'text-rose-600 dark:text-rose-400',
+    borderClass: 'border-rose-300 dark:border-rose-700',
+  },
+  sky: {
+    color: 'sky',
+    label: 'Sky',
+    hex: '#0ea5e9',
+    badgeClass:
+      'bg-sky-50 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300 border-sky-200 dark:border-sky-800/60',
+    pinClass: 'text-sky-600 dark:text-sky-400',
+    borderClass: 'border-sky-300 dark:border-sky-700',
+  },
+  violet: {
+    color: 'violet',
+    label: 'Violet',
+    hex: '#8b5cf6',
+    badgeClass:
+      'bg-violet-50 text-violet-700 dark:bg-violet-950/60 dark:text-violet-300 border-violet-200 dark:border-violet-800/60',
+    pinClass: 'text-violet-600 dark:text-violet-400',
+    borderClass: 'border-violet-300 dark:border-violet-700',
+  },
+};
+
+export function resolveAnnotationPinColor(color?: AnnotationPinColor): AnnotationPinStyle {
+  if (color && color in ANNOTATION_PIN_COLORS) {
+    return ANNOTATION_PIN_COLORS[color];
+  }
+  return ANNOTATION_PIN_COLORS.indigo;
+}
 

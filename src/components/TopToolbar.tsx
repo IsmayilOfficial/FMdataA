@@ -325,11 +325,15 @@ export function TopToolbar({
           <button
             type="button"
             onClick={onOpenPresentationMode}
-            title={t('Start full-screen presentation mode', 'Tam ekran təqdimat rejimini başlat')}
+            title={`${t('Start full-screen presentation mode', 'Tam ekran təqdimat rejimini başlat')} (Alt+P, F5)`}
+            aria-label={`${t('Start full-screen presentation mode', 'Tam ekran təqdimat rejimini başlat')} (Alt+P, F5)`}
             className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium whitespace-nowrap text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
           >
             <Play className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" aria-hidden="true" />
-            <span className="hidden lg:inline">{t('Present', 'Təqdimat')}</span>
+            <span className="hidden sm:inline">{t('Present', 'Təqdimat')}</span>
+            <kbd className="hidden rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] font-semibold text-slate-500 xl:inline dark:bg-slate-700/80 dark:text-slate-300">
+              Alt+P
+            </kbd>
           </button>
         )}
 

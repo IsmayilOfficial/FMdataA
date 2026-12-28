@@ -81,15 +81,34 @@ export type DonutThickness = 'thin' | 'standard' | 'bold';
 
 export type KpiAlignment = 'left' | 'center';
 
+export type CardSurfaceStyle = 'flat' | 'elevated' | 'glass';
+
+export type ChartGridlineStyle = 'dashed' | 'dotted' | 'solid' | 'none';
+
+export type AnnotationPinColor = 'indigo' | 'amber' | 'emerald' | 'rose' | 'sky' | 'violet';
+
+export interface VisualAnnotation {
+  id: string;
+  dataPointKey: string;
+  title?: string;
+  text: string;
+  color?: AnnotationPinColor;
+  createdAt?: string;
+}
+
 export interface VisualDrillPath {
   year?: string;
   quarter?: string;
 }
 
+export type KpiAlertHighlightMode = 'card' | 'accent' | 'badge';
+
 export interface KpiThresholdsConfig {
   goodAbove?: number;
   warnAbove?: number;
   invertDirection?: boolean;
+  highlightMode?: KpiAlertHighlightMode;
+  alertMessage?: string;
 }
 
 export interface VisualConfig {
@@ -188,6 +207,10 @@ export interface VisualConfig {
   height: number; // px (220 - 560)
   backgroundOpacity?: number; // 0 - 100%
   showCardAccent?: boolean;
+  cardSurfaceStyle?: CardSurfaceStyle;
+  gridlineStyle?: ChartGridlineStyle;
+  annotations?: VisualAnnotation[];
+  showAnnotations?: boolean;
   highlightOnClick?: boolean; // default true
 }
 
