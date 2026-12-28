@@ -87,6 +87,13 @@ export function FilterBar({
   onRunTrendAnalysis,
 }: FilterBarProps) {
   const filterableColumns = useMemo(() => {
+    const categoricalNoDate = columns.filter(
+      (c) => !isNumericColumnType(c.type) && c.type !== 'date' && c.type !== 'id'
+    );
+    if (categoricalNoDate.length > 0) {
+      const others = columns.filter((c) => !categoricalNoDate.includes(c) && !isNumericColumnType(c.type));
+      return [...categoricalNoDate, ...others];
+    }
     const categorical = columns.filter((c) => !isNumericColumnType(c.type));
     return categorical.length > 0 ? categorical : columns;
   }, [columns]);
@@ -333,8 +340,8 @@ export function FilterBar({
 
         {/* Categorical value search & quick-filter picker */}
         {filterableColumns.length > 0 && (
-          <div className="relative flex items-center" ref={searchContainerRef}>
-            <div className="flex items-center overflow-hidden rounded-md border border-slate-200 bg-slate-50 focus-within:border-blue-500 focus-within:bg-white dark:border-slate-700 dark:bg-slate-800 dark:focus-within:bg-slate-900">
+          <div className="relative flex min-w-0 max-w-full items-center" ref={searchContainerRef}>
+            <div className="flex min-w-0 max-w-full items-center overflow-hidden rounded-md border border-slate-200 bg-slate-50 focus-within:border-blue-500 focus-within:bg-white dark:border-slate-700 dark:bg-slate-800 dark:focus-within:bg-slate-900">
               {filterableColumns.length > 1 && (
                 <select
                   value={effectiveField}
@@ -343,7 +350,7 @@ export function FilterBar({
                     setSearchQuery('');
                   }}
                   aria-label="Filter categorical field"
-                  className="max-w-[120px] truncate border-r border-slate-200 bg-transparent py-1 pr-1.5 pl-2 text-xs font-medium text-slate-700 focus:outline-none dark:border-slate-700 dark:text-slate-200"
+                  className="max-w-[110px] shrink-0 truncate border-r border-slate-200 bg-transparent py-1 pr-1.5 pl-2 text-xs font-medium text-slate-700 focus:outline-none dark:border-slate-700 dark:text-slate-200"
                 >
                   {filterableColumns.map((col) => (
                     <option key={col.id} value={col.name} className="dark:bg-slate-900">
@@ -352,7 +359,7 @@ export function FilterBar({
                   ))}
                 </select>
               )}
-              <div className="relative flex items-center">
+              <div className="relative flex min-w-0 items-center">
                 <Search
                   className="pointer-events-none ml-2 h-3.5 w-3.5 shrink-0 text-slate-400"
                   aria-hidden="true"
@@ -368,7 +375,7 @@ export function FilterBar({
                   placeholder={`Search ${effectiveField}…`}
                   aria-label={`Search ${effectiveField} values`}
                   aria-expanded={searchOpen}
-                  className="w-36 bg-transparent py-1 pr-2 pl-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none sm:w-44 dark:text-slate-100"
+                  className="w-28 min-w-0 bg-transparent py-1 pr-2 pl-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none sm:w-40 dark:text-slate-100"
                 />
                 {searchQuery && (
                   <button

@@ -68,16 +68,15 @@ export function PageTabs({
   return (
     <nav
       aria-label="Report pages"
-      className="scrollbar-thin relative flex shrink-0 items-center gap-1 overflow-x-auto border-t border-slate-200 bg-white px-4 py-1.5 dark:border-slate-800 dark:bg-slate-900"
+      className="scrollbar-thin relative flex shrink-0 items-center gap-1 overflow-x-auto border-t border-slate-200 bg-white px-3 py-1.5 sm:px-4 dark:border-slate-800 dark:bg-slate-900"
     >
       {pages.map((page, index) => {
         const isActive = page.id === activePageId;
         const isEditing = !isReadOnly && editingPageId === page.id;
         const canMoveLeft = index > 0;
         const canMoveRight = index < pages.length - 1;
-        const actionVisibilityClass = isActive
-          ? 'opacity-75 hover:opacity-100 focus-visible:opacity-100'
-          : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100';
+        const actionVisibilityClass =
+          'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100';
 
         return (
           <div
@@ -108,7 +107,7 @@ export function PageTabs({
                 onClick={() => onSelectPage(page.id)}
                 onDoubleClick={() => startRename(page)}
                 title={isReadOnly ? 'Click to switch page' : 'Click to switch page, double-click to rename'}
-                className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium whitespace-nowrap"
               >
                 <span>{page.name}</span>
                 <span

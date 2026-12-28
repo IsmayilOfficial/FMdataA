@@ -1283,16 +1283,17 @@ export function VisualCard({
       const isKpiCentered = visual.kpiAlignment === 'center';
 
       return (
-        <div className="flex h-full flex-col justify-between gap-1 px-4 py-2.5">
-          <div className={isKpiCentered ? 'text-center' : ''}>
+        <div className="flex h-full min-w-0 flex-col justify-between gap-1 px-3 py-2.5 sm:px-4">
+          <div className={`min-w-0 ${isKpiCentered ? 'text-center' : ''}`}>
             <p className="truncate text-xs text-slate-500 dark:text-slate-400">
               {activeMeasure
                 ? activeMeasure.name
                 : `${AGGREGATION_LABELS[visual.aggregation]} of ${effectiveValueField || 'rows'}`}
             </p>
-            <div className={`mt-1 flex flex-wrap items-baseline gap-2 ${isKpiCentered ? 'justify-center' : ''}`}>
+            <div className={`mt-1 flex min-w-0 flex-wrap items-baseline gap-2 ${isKpiCentered ? 'justify-center' : ''}`}>
               <p
-                className="font-display text-2xl font-bold tracking-tight tabular-nums sm:text-3xl"
+                title={formatted}
+                className="max-w-full truncate font-display text-xl font-bold tracking-tight tabular-nums sm:text-2xl xl:text-3xl"
                 style={{ color: kpiValueColor }}
               >
                 {formatted}
@@ -4995,7 +4996,7 @@ export function VisualCard({
         onDropOnCard(visual.id, e.clientX);
       }}
       onAnimationEnd={() => setHasEntered(true)}
-      className={`group relative col-span-12 flex flex-col rounded-xl border transition-shadow focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:outline-none ${isFocused ? 'w-full' : colSpanClass} ${
+      className={`group relative col-span-12 flex min-w-0 flex-col rounded-xl border transition-shadow focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:outline-none ${isFocused ? 'w-full' : colSpanClass} ${
         !hasEntered && !isBeingDragged && !isFocused ? 'animate-visual-enter' : ''
       } ${
         isDragTarget
@@ -5042,9 +5043,9 @@ export function VisualCard({
       >
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
           {!isReadOnly && !isFocused && (
-            <span data-export-hide="true" className="inline-flex shrink-0">
+            <span data-export-hide="true" className="inline-flex shrink-0 opacity-35 transition-opacity group-hover:opacity-100">
               <GripVertical
-                className="h-4 w-4 shrink-0 text-slate-300 transition-colors group-hover:text-slate-500 dark:text-slate-600 dark:group-hover:text-slate-400"
+                className="h-3.5 w-3.5 shrink-0 text-slate-400 transition-colors group-hover:text-slate-600 dark:text-slate-500 dark:group-hover:text-slate-300"
                 aria-hidden="true"
               />
             </span>

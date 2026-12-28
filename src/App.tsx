@@ -3804,7 +3804,7 @@ export default function App() {
       )}
 
       {/* Main 3-pane workspace */}
-      <div className="flex min-h-0 flex-1 flex-col md:flex-row">
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden md:flex-row">
         <FieldsPanel
           datasetName={activeDatasetName}
           columns={activeColumns}
@@ -3929,7 +3929,7 @@ export default function App() {
             {/* Center canvas + Right settings split */}
             <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
               <main
-                className="scrollbar-thin min-w-0 flex-1 overflow-y-auto p-4 sm:p-5"
+                className="scrollbar-thin min-w-0 flex-1 overflow-x-hidden overflow-y-auto p-3 sm:p-5"
                 onClick={(e) => {
                   if (e.target === e.currentTarget) setSelectedVisualId(null);
                 }}

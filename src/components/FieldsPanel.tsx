@@ -112,22 +112,29 @@ export function FieldsPanel({
     return (
       <aside
         aria-label={t('Data fields (collapsed)', 'Məlumat sahələri (yığılı)')}
-        className="hidden w-10 shrink-0 flex-col items-center border-r border-slate-200 bg-white py-3 md:flex dark:border-slate-800 dark:bg-slate-900"
+        className="flex w-full shrink-0 items-center justify-between border-b border-slate-200 bg-white px-3 py-1.5 md:w-10 md:flex-col md:justify-start md:border-r md:border-b-0 md:px-0 md:py-3 dark:border-slate-800 dark:bg-slate-900"
       >
-        <button
-          type="button"
-          onClick={onToggleCollapse}
-          title={t('Expand Fields panel', 'Sahələr panelini aç')}
-          aria-label={t('Expand Fields panel', 'Sahələr panelini aç')}
-          className="rounded-md p-1.5 text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
-        >
-          <PanelLeftOpen className="h-4 w-4" />
-        </button>
-        <span
-          className="mt-4 text-[11px] font-semibold tracking-wider text-slate-400 uppercase [writing-mode:vertical-rl] dark:text-slate-500"
-        >
-          {t('Fields', 'Sahələr')}
-        </span>
+        <div className="flex items-center gap-2 md:flex-col md:gap-0">
+          <button
+            type="button"
+            onClick={onToggleCollapse}
+            title={t('Expand Fields panel', 'Sahələr panelini aç')}
+            aria-label={t('Expand Fields panel', 'Sahələr panelini aç')}
+            className="rounded-md p-1.5 text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+          >
+            <PanelLeftOpen className="h-4 w-4" />
+          </button>
+          <span
+            className="text-[11px] font-semibold tracking-wider text-slate-400 uppercase md:mt-4 md:[writing-mode:vertical-rl] dark:text-slate-500"
+          >
+            {t('Fields', 'Sahələr')}
+          </span>
+        </div>
+        {columns.length > 0 && (
+          <span className="text-[11px] text-slate-400 tabular-nums md:hidden dark:text-slate-500">
+            {columns.length + measures.length}
+          </span>
+        )}
       </aside>
     );
   }
@@ -135,7 +142,7 @@ export function FieldsPanel({
   return (
     <aside
       aria-label="Data fields"
-      className="flex w-60 shrink-0 flex-col border-r border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900"
+      className="flex max-h-56 w-full shrink-0 flex-col border-b border-slate-200 bg-white md:max-h-none md:w-52 md:border-r md:border-b-0 xl:w-60 dark:border-slate-800 dark:bg-slate-900"
     >
       <div className="border-b border-slate-200 px-4 py-3 dark:border-slate-800">
         <div className="flex items-center justify-between gap-2">
@@ -182,28 +189,28 @@ export function FieldsPanel({
               role="tab"
               aria-selected={activeTab === 'fields'}
               onClick={() => setActiveTab('fields')}
-              className={`flex items-center justify-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition-colors ${
+              className={`flex items-center justify-center gap-1 rounded px-2 py-1 text-[11px] font-medium whitespace-nowrap transition-colors ${
                 activeTab === 'fields'
                   ? 'bg-white text-slate-900 shadow-2xs dark:bg-slate-700 dark:text-slate-100'
                   : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
               }`}
             >
-              <ListFilter className="h-3 w-3" />
-              Fields
+              <ListFilter className="h-3 w-3 shrink-0" />
+              <span>Fields</span>
             </button>
             <button
               type="button"
               role="tab"
               aria-selected={activeTab === 'dictionary'}
               onClick={() => setActiveTab('dictionary')}
-              className={`flex items-center justify-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition-colors ${
+              className={`flex items-center justify-center gap-1 rounded px-2 py-1 text-[11px] font-medium whitespace-nowrap transition-colors ${
                 activeTab === 'dictionary'
                   ? 'bg-white text-slate-900 shadow-2xs dark:bg-slate-700 dark:text-slate-100'
                   : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
               }`}
             >
-              <BookOpen className="h-3 w-3" />
-              Data Dictionary
+              <BookOpen className="h-3 w-3 shrink-0" />
+              <span>Dictionary</span>
             </button>
           </div>
         )}

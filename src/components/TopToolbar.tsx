@@ -182,9 +182,9 @@ export function TopToolbar({
     hasData && activeTab === 'report' && ((!isReadOnly && Boolean(onAutoLayout)) || Boolean(onZoomChange));
 
   return (
-    <header className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-white px-3.5 py-2 sm:px-4 dark:border-slate-800 dark:bg-slate-900">
+    <header className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-slate-200 bg-white px-3 py-2 sm:px-4 dark:border-slate-800 dark:bg-slate-900">
       {/* Left: Brand + View tabs */}
-      <div className="flex min-w-0 items-center gap-3 overflow-x-auto lg:overflow-visible">
+      <div className="flex min-w-0 flex-wrap items-center gap-2 sm:gap-3">
         <div className="flex shrink-0 items-center gap-2">
           <div className="flex h-7 w-7 items-center justify-center rounded-md bg-blue-600 text-white shadow-xs">
             <BarChart3 className="h-4 w-4" aria-hidden="true" />
@@ -197,14 +197,14 @@ export function TopToolbar({
         <div
           role="tablist"
           aria-label={t('Workspace view', 'İş sahəsi görünüşü')}
-          className="flex shrink-0 items-center gap-0.5 rounded-lg bg-slate-100 p-0.5 dark:bg-slate-800"
+          className="flex flex-wrap items-center gap-0.5 rounded-lg bg-slate-100 p-0.5 dark:bg-slate-800"
         >
           <button
             type="button"
             role="tab"
             aria-selected={activeTab === 'report'}
             onClick={() => onTabChange('report')}
-            className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
+            className={`inline-flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium whitespace-nowrap transition-colors sm:px-2.5 ${
               activeTab === 'report'
                 ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-700 dark:text-slate-100'
                 : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
@@ -220,7 +220,7 @@ export function TopToolbar({
                 role="tab"
                 aria-selected={activeTab === 'data'}
                 onClick={() => onTabChange('data')}
-                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium whitespace-nowrap transition-colors sm:px-2.5 ${
                   activeTab === 'data'
                     ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-700 dark:text-slate-100'
                     : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
@@ -234,7 +234,7 @@ export function TopToolbar({
                 role="tab"
                 aria-selected={activeTab === 'model'}
                 onClick={() => onTabChange('model')}
-                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium whitespace-nowrap transition-colors sm:px-2.5 ${
                   activeTab === 'model'
                     ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-700 dark:text-slate-100'
                     : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
@@ -250,7 +250,7 @@ export function TopToolbar({
             role="tab"
             aria-selected={activeTab === 'goals'}
             onClick={() => onTabChange('goals')}
-            className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
+            className={`inline-flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium whitespace-nowrap transition-colors sm:px-2.5 ${
               activeTab === 'goals'
                 ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-700 dark:text-slate-100'
                 : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
@@ -264,7 +264,7 @@ export function TopToolbar({
             role="tab"
             aria-selected={activeTab === 'insights'}
             onClick={() => onTabChange('insights')}
-            className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
+            className={`inline-flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium whitespace-nowrap transition-colors sm:px-2.5 ${
               activeTab === 'insights'
                 ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-700 dark:text-slate-100'
                 : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
@@ -303,7 +303,7 @@ export function TopToolbar({
       </div>
 
       {/* Right: Streamlined grouped controls */}
-      <div className="flex shrink-0 items-center gap-1.5">
+      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
         {/* Quick command palette trigger */}
         {onOpenCommandPalette && (
           <button

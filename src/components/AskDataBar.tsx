@@ -60,10 +60,10 @@ export function AskDataBar({
   return (
     <section
       aria-label="Ask your data"
-      className="border-b border-slate-200 bg-slate-50/75 px-4 py-2 dark:border-slate-800 dark:bg-slate-900/70"
+      className="border-b border-slate-200 bg-slate-50/75 px-3 py-2 sm:px-4 dark:border-slate-800 dark:bg-slate-900/70"
     >
       <form onSubmit={handleSubmit} className="flex flex-wrap items-center gap-2">
-        <div className="flex min-w-[240px] flex-1 items-center gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 shadow-2xs focus-within:border-blue-500 focus-within:ring-1 focus-within:ring-blue-500/30 dark:border-slate-700 dark:bg-slate-950">
+        <div className="flex min-w-[160px] flex-1 items-center gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 shadow-2xs focus-within:border-blue-500 focus-within:ring-1 focus-within:ring-blue-500/30 dark:border-slate-700 dark:bg-slate-950">
           <Sparkles className="h-3.5 w-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
           <input
             type="text"
